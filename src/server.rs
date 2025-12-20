@@ -6,7 +6,7 @@ use axum::{
     response::{Html, IntoResponse, Response},
 };
 use rust_embed::RustEmbed;
-use std::fs;
+use tokio::fs;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,46 +29,48 @@ async fn index_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse 
     let covers_dir = state.base_path.join("covers");
     let _ = tokio::fs::create_dir_all(&covers_dir).await;
 
-    if let Ok(entries) = fs::read_dir(&state.base_path) {
-        for entry in entries.flatten() {
-            if let Ok(file_type) = entry.file_type() {
-                if file_type.is_dir() {
-                    if let Ok(name) = entry.file_name().into_string() {
-                        if name == "covers" {
-                            continue;
-                        }
+    let mut entries = fs::read_dir(&state.base_path).await.unwrap();
+    
+    // 1. Use the 'while let' loop to iterate asynchronously
+    while let Ok(Some(entry)) = entries.next_entry().await {
 
-                        let image_filename = format!("{}.jpg", name);
-                        let local_image_path = covers_dir.join(&image_filename);
-
-                        if !local_image_path.exists() {
-                            let name_clone = name.clone();
-                            let path_clone = local_image_path.clone();
-
-                            tokio::spawn(async move {
-                                anilist::fetch_poster(name_clone, path_clone).await;
-                            });
-                        }
-
-                        let display_name = name.replace("_", " ");
-                        anime_cards.push_str(&format!(
-                            r#"
-                            <a href='/{}' class='anime-card' style='background-image: url("/covers/{}");'>
-                                <div class='card-content'>
-                                    <span>{}</span>
-                                </div>
-                            </a>
-                            "#, 
-                            name,
-                            image_filename,
-                            display_name
-                        ));
+        if let Ok(file_type) = entry.file_type().await {
+            if file_type.is_dir() {
+                if let Ok(name) = entry.file_name().into_string() {
+                    if name == "covers" {
+                        continue;
                     }
+    
+                    let image_filename = format!("{}.jpg", name);
+                    let local_image_path = covers_dir.join(&image_filename);
+    
+                    if !local_image_path.exists() {
+                        let name_clone = name.clone();
+                        let path_clone = local_image_path.clone();
+    
+                        tokio::spawn(async move {
+                            anilist::fetch_poster(name_clone, path_clone).await;
+                        });
+                    }
+    
+                    let display_name = name.replace("_", " ");
+                    anime_cards.push_str(&format!(
+                        r#"
+                        <a href='/{}' class='anime-card' style='background-image: url("/covers/{}");'>
+                            <div class='card-content'>
+                                <span>{}</span>
+                            </div>
+                        </a>
+                        "#, 
+                        name,
+                        image_filename,
+                        display_name
+                    ));
                 }
             }
         }
     }
-
+    
     let html = format!(
         r#"<!DOCTYPE html>
         <html>
@@ -108,21 +110,27 @@ async fn watch_handler(
     let anime_path = state.base_path.join(&anime_name);
     let mut video_list = String::new();
 
-    // 1. Scan the specific anime folder
-    if let Ok(entries) = fs::read_dir(&anime_path) {
-        // Collect and sort entries so Episode 1 comes before Episode 2
-        let mut sorted_entries: Vec<_> = entries.flatten().collect();
+    // FIX 1: Add .await to fs::read_dir
+    if let Ok(mut entries) = fs::read_dir(&anime_path).await {
+        
+        // FIX 2: Create a vector and manually collect entries using while loop
+        // (Tokio ReadDir doesn't support .collect() or .flatten() directly)
+        let mut sorted_entries = Vec::new();
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            sorted_entries.push(entry);
+        }
+
+        // Now that they are in a Vec, we can sort them synchronously
         sorted_entries.sort_by_key(|entry| entry.path());
 
         for entry in sorted_entries {
             let path = entry.path();
             if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
-                // 2. Only show video files
+                // Only show video files
                 if ["mp4", "mkv", "webm"].contains(&ext) {
                     let file_name = entry.file_name().to_string_lossy().to_string();
 
                     // The link points to the file directly: /AnimeName/Episode1.mp4
-                    // Your fallback_service will handle serving the actual video bits!
                     let url = format!("/{}/{}", anime_name, file_name);
 
                     video_list.push_str(&format!(
