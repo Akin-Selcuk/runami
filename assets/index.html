@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Runami Stream</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+    <div class="container">
+        <header>
+            <div class="logo">RUNAMI <span class="accent">STREAM</span></div>
+            <div class="status">Connected</div>
+        </header>
+
+        <main>
+            <div class="video-wrapper">
+                <video id="player" controls poster="https://via.placeholder.com/1280x720/0f0f0f/333333?text=Runami+Player">
+                    Your browser does not support the video tag.
+                </video>
+            </div>
+
+            <div class="controls">
+                <label for="filename">Filename</label>
+                <div class="input-group">
+                    <input type="text" id="filename" placeholder="e.g. naruto_01.mp4">
+                    <button id="loadBtn">PLAY</button>
+                </div>
+                <p class="hint">Type the exact filename of the video in your folder.</p>
+            </div>
+        </main>
+    </div>
+
+    <script>
+        const player = document.getElementById('player');
+        const input = document.getElementById('filename');
+        const btn = document.getElementById('loadBtn');
+
+        function loadVideo() {
+            const file = input.value.trim();
+            if (!file) return;
+
+            player.src = "/" + file;
+            player.play();
+        }
+
+        btn.addEventListener('click', loadVideo);
+
+        input.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') loadVideo();
+        });
+    </script>
+</body>
+</html>
