@@ -7,14 +7,12 @@ const controls = document.querySelector('.controls');
 const playBtn = document.getElementById('play-btn');
 const timeDisplay = document.getElementById('time-display');
 
-// --- 1. STATE VARIABLES ---
 let inactivityTimer;
 let lastTap = 0;
 let holdTimer = null;
 let isHolding = false;
-let ignoreClick = false; // <--- FIX: Prevents controls from showing after hold
+let ignoreClick = false;
 
-// --- 2. PLAYER CONTROLS ---
 function playVideo(url) {
     video.src = url;
     overlay.style.display = 'block';
@@ -47,14 +45,11 @@ function resetInactivityTimer() {
     inactivityTimer = setTimeout(hideControls, 3000); 
 }
 
-// FIX: Only wake controls on mouse move if NOT holding
 document.addEventListener('mousemove', () => {
     if (!isHolding) resetInactivityTimer();
 });
 document.addEventListener('click', resetInactivityTimer);
-// FIX: Removed 'touchstart' listener so touching screen doesn't instantly show controls
 
-// --- 3. FORMATTING & UPDATES ---
 function formatTime(seconds) {
     const m = Math.floor(seconds / 60);
     const s = Math.floor(seconds % 60);
@@ -132,8 +127,6 @@ overlay.addEventListener('contextmenu', (e) => {
     return false;
 });
 
-// --- 4. GESTURES (HOLD & TAP) ---
-
 const container = document.querySelector('.player-container');
 
 container.addEventListener('mousedown', startHold);
@@ -156,7 +149,6 @@ function startHold(e) {
 function endHold() {
     clearTimeout(holdTimer);
     if (isHolding) {
-        // FIX: Flag this action so the Click listener ignores it
         ignoreClick = true; 
         
         video.playbackRate = 1.0;
@@ -169,7 +161,6 @@ function endHold() {
 }
 
 container.addEventListener('click', (e) => {
-    // FIX: Stop execution if we just finished holding
     if (ignoreClick) return;
 
     if (e.target.closest('.controls') || e.target.closest('.close-btn')) return;
@@ -192,7 +183,6 @@ container.addEventListener('click', (e) => {
             toggleFullScreen();
         }
     } else {
-        // Single Tap Logic
         if (controls.classList.contains('hidden')) {
             showControls();
             resetInactivityTimer();
@@ -212,7 +202,6 @@ function showToast(text) {
     }, 600);
 }
 
-// --- 5. SYNC BUTTON STATE ---
 video.addEventListener('play', () => {
     playBtn.innerText = "❚❚";
     playBtn.classList.add('paused');

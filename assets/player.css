@@ -118,11 +118,11 @@ input[type=range] {
 }
 
 #play-btn {
-    padding-left: 4px; /* Optical centering for Play icon */
+    padding-left: 4px;
 }
 
 #play-btn.paused {
-    padding-left: 0; /* Remove padding for Pause icon */
+    padding-left: 0;
 }
 
 .icon-btn:active {
