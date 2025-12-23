@@ -110,6 +110,7 @@ async fn anime_playlist_handler(
 
     if let Ok(mut entries) = fs::read_dir(&anime_path).await {
         let mut videos = Vec::new();
+        
         while let Ok(Some(entry)) = entries.next_entry().await {
             videos.push(entry);
         }
@@ -125,9 +126,9 @@ async fn anime_playlist_handler(
                     let title = format!("{} - {}", clean_anime_name, v_name);
 
                     let safe_anime_name = anime_name.replace(" ", "%20");
-                    let cover_url = format!("{}/covers/{}.jpg", base_url, safe_anime_name);
-
                     let safe_vname = v_name.replace(" ", "%20");
+                    
+                    let cover_url = format!("{}/covers/{}.jpg", base_url, safe_anime_name);
                     let video_url = format!("{}/{}/{}", base_url, safe_anime_name, safe_vname);
 
                     let _ = writeln!(
@@ -139,14 +140,18 @@ async fn anime_playlist_handler(
                 }
             }
         }
+        
+        let filename = format!("attachment; filename=\"{}.m3u8\"", anime_name);
+        
+        Response::builder()
+            .header("Content-Type", "application/vnd.apple.mpegurl") 
+            .header("Content-Disposition", filename)
+            .body(Body::from(m3u_content))
+            .unwrap()
+        
+    } else {
+         http::StatusCode::NOT_FOUND.into_response()
     }
-
-    let filename = format!("attachment; filename=\"{}.m3u\"", anime_name);
-    Response::builder()
-        .header("Content-Type", "audio/x-mpegurl")
-        .header("Content-Disposition", filename)
-        .body(Body::from(m3u_content))
-        .unwrap()
 }
 
 async fn index_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
