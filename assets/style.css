@@ -12,6 +12,33 @@ h1 {
     font-weight: bold;
 }
 
+/* Search Bar */
+.search-container {
+    margin-bottom: 20px;
+    max-width: 400px;
+}
+
+.search-input {
+    width: 100%;
+    padding: 12px 20px;
+    font-size: 1rem;
+    border: 2px solid #333;
+    border-radius: 25px;
+    background-color: #222;
+    color: white;
+    outline: none;
+    transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+.search-input:focus {
+    border-color: #e50914;
+    box-shadow: 0 0 10px rgba(229, 9, 20, 0.3);
+}
+
+.search-input::placeholder {
+    color: #888;
+}
+
 .grid-container {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); 
@@ -152,4 +179,54 @@ h1 {
 
 .file-name {
     font-size: 1.1rem;
+    flex: 1;
+}
+
+/* Episode thumbnail */
+.episode-thumb {
+    width: 120px;
+    height: 68px;
+    background-color: #333;
+    background-size: cover;
+    background-position: center;
+    border-radius: 4px;
+    flex-shrink: 0;
+}
+
+/* Continue watching indicator */
+.episode-progress {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    height: 3px;
+    background: #e50914;
+    border-radius: 0 0 8px 8px;
+}
+
+.episode-link {
+    display: flex;
+    align-items: center;
+    gap: 15px;
+    background-color: #222;
+    padding: 15px 20px;
+    border-radius: 8px;
+    text-decoration: none;
+    color: white;
+    transition: background-color 0.2s;
+    cursor: pointer;
+    position: relative;
+    overflow: hidden;
+}
+
+.episode-link:hover {
+    background-color: #333;
+}
+
+.episode-link.has-progress::after {
+    content: "Continue";
+    position: absolute;
+    right: 15px;
+    font-size: 0.75rem;
+    color: #e50914;
+    font-weight: bold;
 }

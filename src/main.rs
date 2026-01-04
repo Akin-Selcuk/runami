@@ -1,7 +1,6 @@
 use std::path::PathBuf;
 
 use clap::Parser;
-use tokio;
 
 mod anilist;
 mod network;
@@ -18,7 +17,15 @@ async fn main() {
     let args = Cli::parse();
     let ip = network::get_lan_ip();
 
-    println!("Watch at: {}:8080", ip);
+    let web_url = format!("http://{}:8080", ip);
+    let iptv_url = format!("http://{}:8080/playlist.m3u", ip);
+    
+    println!();
+    println!("  🍿 RUNAMI - Local Anime Server");
+    println!("  ─────────────────────────────────────────");
+    println!("  Web Player:  {}", web_url);
+    println!("  IPTV:        {}", iptv_url);
+    println!();
 
-    server::start(args.path).await;
+    server::start(args.path, ip).await;
 }

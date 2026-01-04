@@ -134,3 +134,114 @@ input[type=range] {
     transform: scale(1.1);
     text-shadow: 0 0 10px rgba(255, 255, 255, 0.5);
 }
+
+/* Navigation buttons */
+.nav-btn {
+    color: white;
+    font-size: 1.5rem;
+    cursor: pointer;
+    background: none;
+    border: none;
+    padding: 8px 12px;
+    transition: opacity 0.2s, transform 0.1s;
+    user-select: none;
+}
+
+.nav-btn:hover {
+    transform: scale(1.1);
+}
+
+.nav-btn:active {
+    transform: scale(0.9);
+}
+
+/* Resume playback prompt */
+#resume-prompt {
+    display: none;
+    position: absolute;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    background: rgba(0, 0, 0, 0.85);
+    z-index: 1002;
+    justify-content: center;
+    align-items: center;
+    flex-direction: column;
+    gap: 20px;
+}
+
+.resume-box {
+    background: #222;
+    padding: 30px 40px;
+    border-radius: 12px;
+    text-align: center;
+    box-shadow: 0 10px 40px rgba(0,0,0,0.5);
+}
+
+.resume-box h3 {
+    margin: 0 0 10px 0;
+    font-size: 1.5rem;
+}
+
+.resume-box p {
+    color: #aaa;
+    margin: 0 0 20px 0;
+}
+
+.resume-buttons {
+    display: flex;
+    gap: 15px;
+    justify-content: center;
+}
+
+.resume-btn {
+    padding: 12px 24px;
+    border: none;
+    border-radius: 6px;
+    font-size: 1rem;
+    cursor: pointer;
+    font-weight: bold;
+    transition: background 0.2s, transform 0.1s;
+}
+
+.resume-btn.primary {
+    background: #e50914;
+    color: white;
+}
+
+.resume-btn.secondary {
+    background: #444;
+    color: white;
+}
+
+.resume-btn:hover {
+    transform: scale(1.05);
+}
+
+.resume-btn.primary:hover {
+    background: #ff1a1a;
+}
+
+.resume-btn.secondary:hover {
+    background: #555;
+}
+
+/* Keyboard shortcuts hint */
+.shortcuts-hint {
+    position: absolute;
+    bottom: 80px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: rgba(0,0,0,0.7);
+    padding: 8px 16px;
+    border-radius: 20px;
+    font-size: 0.75rem;
+    color: #888;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.3s;
+}
+
+.controls:not(.hidden) + .shortcuts-hint,
+.player-container:hover .shortcuts-hint {
+    opacity: 1;
+}

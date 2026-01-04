@@ -13,18 +13,116 @@ let holdTimer = null;
 let isHolding = false;
 let ignoreClick = false;
 
+// Episode navigation
+let episodes = [];
+let currentEpisodeIndex = -1;
+
+// Initialize episodes from DOM
+function initEpisodes() {
+    const episodeLinks = document.querySelectorAll('.episode-link');
+    episodes = Array.from(episodeLinks).map(el => ({
+        url: el.getAttribute('data-url'),
+        name: el.querySelector('.file-name').textContent
+    }));
+}
+
+// Resume playback - get saved position
+function getSavedPosition(url) {
+    try {
+        const saved = localStorage.getItem('runami_progress');
+        if (saved) {
+            const data = JSON.parse(saved);
+            return data[url] || 0;
+        }
+    } catch (e) {}
+    return 0;
+}
+
+// Resume playback - save position
+function savePosition(url, time, duration) {
+    try {
+        const saved = localStorage.getItem('runami_progress') || '{}';
+        const data = JSON.parse(saved);
+        // Only save if more than 10 seconds in and not near the end
+        if (time > 10 && time < duration - 30) {
+            data[url] = time;
+        } else if (time >= duration - 30) {
+            // Near the end, remove saved position (completed)
+            delete data[url];
+        }
+        localStorage.setItem('runami_progress', JSON.stringify(data));
+    } catch (e) {}
+}
+
 function playVideo(url) {
+    currentEpisodeIndex = episodes.findIndex(ep => ep.url === url);
     video.src = url;
     overlay.style.display = 'block';
-    video.play();
+    
+    // Check for saved position
+    const savedTime = getSavedPosition(url);
+    if (savedTime > 10) {
+        showResumePrompt(savedTime);
+    } else {
+        video.play();
+    }
+    
+    updateNavButtons();
     resetInactivityTimer();
 }
 
+function showResumePrompt(savedTime) {
+    const resumePrompt = document.getElementById('resume-prompt');
+    const resumeTime = document.getElementById('resume-time');
+    resumeTime.textContent = formatTime(savedTime);
+    resumePrompt.style.display = 'flex';
+}
+
+function resumeVideo() {
+    const savedTime = getSavedPosition(video.src);
+    video.currentTime = savedTime;
+    video.play();
+    document.getElementById('resume-prompt').style.display = 'none';
+}
+
+function startFromBeginning() {
+    video.currentTime = 0;
+    video.play();
+    document.getElementById('resume-prompt').style.display = 'none';
+}
+
+function updateNavButtons() {
+    const prevBtn = document.getElementById('prev-btn');
+    const nextBtn = document.getElementById('next-btn');
+    
+    if (prevBtn) prevBtn.style.opacity = currentEpisodeIndex > 0 ? '1' : '0.3';
+    if (nextBtn) nextBtn.style.opacity = currentEpisodeIndex < episodes.length - 1 ? '1' : '0.3';
+}
+
+function playPrevious() {
+    if (currentEpisodeIndex > 0) {
+        playVideo(episodes[currentEpisodeIndex - 1].url);
+        showToast("⏮ Previous");
+    }
+}
+
+function playNext() {
+    if (currentEpisodeIndex < episodes.length - 1) {
+        playVideo(episodes[currentEpisodeIndex + 1].url);
+        showToast("⏭ Next");
+    }
+}
+
 function closePlayer() {
+    // Save position before closing
+    if (video.src && video.duration) {
+        savePosition(video.src, video.currentTime, video.duration);
+    }
     video.pause();
     video.currentTime = 0;
     video.src = ""; 
     overlay.style.display = 'none';
+    document.getElementById('resume-prompt').style.display = 'none';
 }
 
 function showControls() {
@@ -63,6 +161,21 @@ video.addEventListener('timeupdate', () => {
     const current = formatTime(video.currentTime);
     const total = formatTime(video.duration || 0);
     timeDisplay.innerText = `${current} / ${total}`;
+    
+    // Save position every 5 seconds
+    if (video.src && Math.floor(video.currentTime) % 5 === 0) {
+        savePosition(video.src, video.currentTime, video.duration);
+    }
+});
+
+// Auto-play next episode when current one ends
+video.addEventListener('ended', () => {
+    if (currentEpisodeIndex < episodes.length - 1) {
+        showToast("⏭ Next episode in 5s...");
+        setTimeout(() => {
+            if (video.ended) playNext();
+        }, 5000);
+    }
 });
 
 progressBar.addEventListener('click', (e) => {
@@ -210,3 +323,82 @@ video.addEventListener('pause', () => {
     playBtn.innerText = "▶";
     playBtn.classList.remove('paused');
 });
+
+// Keyboard shortcuts
+document.addEventListener('keydown', (e) => {
+    // Only handle if overlay is visible
+    if (overlay.style.display !== 'block') return;
+    
+    // Don't handle if typing in an input
+    if (e.target.tagName === 'INPUT') return;
+    
+    switch(e.key.toLowerCase()) {
+        case ' ':
+        case 'k':
+            e.preventDefault();
+            togglePlay();
+            break;
+        case 'f':
+            e.preventDefault();
+            toggleFullScreen();
+            break;
+        case 'arrowleft':
+            e.preventDefault();
+            video.currentTime -= 10;
+            showToast("⏪ -10s");
+            break;
+        case 'arrowright':
+            e.preventDefault();
+            video.currentTime += 10;
+            showToast("⏩ +10s");
+            break;
+        case 'arrowup':
+            e.preventDefault();
+            video.volume = Math.min(1, video.volume + 0.1);
+            showToast(`🔊 ${Math.round(video.volume * 100)}%`);
+            break;
+        case 'arrowdown':
+            e.preventDefault();
+            video.volume = Math.max(0, video.volume - 0.1);
+            showToast(`🔊 ${Math.round(video.volume * 100)}%`);
+            break;
+        case 'j':
+            e.preventDefault();
+            video.currentTime -= 10;
+            showToast("⏪ -10s");
+            break;
+        case 'l':
+            e.preventDefault();
+            video.currentTime += 10;
+            showToast("⏩ +10s");
+            break;
+        case 'm':
+            e.preventDefault();
+            video.muted = !video.muted;
+            showToast(video.muted ? "🔇 Muted" : "🔊 Unmuted");
+            break;
+        case 'n':
+            e.preventDefault();
+            playNext();
+            break;
+        case 'p':
+            e.preventDefault();
+            playPrevious();
+            break;
+        case 'escape':
+            e.preventDefault();
+            closePlayer();
+            break;
+        case '0': case '1': case '2': case '3': case '4':
+        case '5': case '6': case '7': case '8': case '9':
+            e.preventDefault();
+            const percent = parseInt(e.key) * 10;
+            video.currentTime = (percent / 100) * video.duration;
+            showToast(`⏩ ${percent}%`);
+            break;
+    }
+    resetInactivityTimer();
+});
+
+// Initialize on page load
+document.addEventListener('DOMContentLoaded', initEpisodes);
