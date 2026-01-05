@@ -1,45 +1,121 @@
-# Runami Stream 🌊
+# Runami 🍿
 
 ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
 ![Rust](https://img.shields.io/badge/Built_with-Rust-orange?logo=rust)
 ![Axum](https://img.shields.io/badge/Web_Framework-Axum-red)
 
-**Runami** is a lightweight, self-hosted anime streaming server written in Rust. It compiles into a **single binary** held together by duct tape(I'm not kidding) that serves your local video files with a modernish, responsive web interface.
+**Runami** is a lightweight, self-hosted anime streaming server written in Rust. It compiles into a **single binary** held together by duct tape (I'm not kidding) that serves your local video files with a modernish web interface — perfect for streaming to your browser, phone, tablet, or IPTV apps.
 
 ## ✨ Features
 
-* **Single Binary Deployment:** HTML, CSS, and JS are embedded directly into the executable using `rust-embed`.
-* **Auto-Metadata:** Automatically fetches anime cover art from **AniList** based on folder names.
-* **Custom Web Player:**
-    * Gesture controls (Double tap to seek, Hold for 2x speed).
-    * Keyboard shortcuts.
-    * Remember playback speed.
-* **Modern UI:** Dark mode interface inspired by modern streaming platforms.
-* **Format Support:** Stream `.mp4`, `.mkv`, and `.webm` files directly in your browser.
-* **Async/Non-Blocking:** Built on the `Tokio` runtime and `Axum` for high performance.
+### Core
+- **Single Binary Deployment** — HTML, CSS, and JS embedded via `rust-embed`
+- **Auto Cover Art** — Fetches anime posters from **AniList** based on folder names
+- **IPTV/M3U Support** — Stream your library in VLC, MPV, Infuse, or any IPTV app
+- **Format Support** — `.mp4`, `.mkv`, `.webm` files
+- **Async & Fast** — Built on `Tokio` + `Axum`
+- **Graceful Shutdown** — Clean Ctrl+C handling
 
-## 🛠️ Installation & Build
+### Web Player
+- 👆 Double-tap to seek ±10s
+- 🎯 Hold to 2x speed
+- ⏮⏭ Previous/Next episode buttons
+- 📍 Resume playback (saves progress automatically)
+- 🔍 Search bar to filter anime
+- 🖼️ Episode thumbnails (optional)
 
-You need **Rust** installed to build Runami.
+### Keyboard Shortcuts
+| Key | Action |
+|-----|--------|
+| `Space` / `K` | Play/Pause |
+| `F` | Toggle Fullscreen |
+| `←` / `J` | Rewind 10s |
+| `→` / `L` | Forward 10s |
+| `↑` / `↓` | Volume up/down |
+| `M` | Mute/Unmute |
+| `N` | Next episode |
+| `P` | Previous episode |
+| `Escape` | Close player |
+| `0-9` | Jump to 0%-90% |
 
-1.  **Clone the repository**
-    ```bash
-    git clone [https://codeberg.org/Akin-Selcuk/runami.git](https://codeberg.org/Akin-Selcuk/runami.git)
-    cd runami
-    ```
+## 🛠️ Installation
 
-2.  **Build the project**
-    ```bash
-    cargo build --release
-    ```
+**Requirements:** Rust toolchain
 
-3.  **Locate the binary**
-    The executable will be located in `./target/release/runami`.
+```bash
+# Clone
+git clone https://codeberg.org/Akin-Selcuk/runami.git
+cd runami
+
+# Build
+cargo build --release
+
+# Binary is at ./target/release/runami
+```
 
 ## 🚀 Usage
 
-Run the binary and point it to the directory containing your anime folders.
-
 ```bash
-# Syntax
-./runami <path_to_your_library>
+./runami /path/to/your/anime/library
+```
+
+Output:
+```
+  🍿 RUNAMI - Local Anime Server
+  ─────────────────────────────────────────
+  Web Player:  http://192.168.1.50:8080
+  IPTV:        http://192.168.1.50:8080/playlist.m3u
+```
+
+### Expected Folder Structure
+
+```
+/your/library/
+├── Attack_on_Titan/
+│   ├── Episode_01.mkv
+│   ├── Episode_02.mkv
+│   └── ...
+├── Demon_Slayer/
+│   ├── S01E01.mp4
+│   └── ...
+└── covers/           # Auto-generated
+    ├── Attack_on_Titan.jpg
+    └── Demon_Slayer.jpg
+```
+
+## 📺 IPTV / External Players
+
+### MPV
+```bash
+mpv "http://YOUR_IP:8080/playlist.m3u"
+# Or single anime
+mpv "http://YOUR_IP:8080/Anime_Name/playlist.m3u"
+```
+
+### VLC (Desktop/iOS/Android)
+1. Media → Open Network Stream
+2. Enter: `http://YOUR_IP:8080/playlist.m3u`
+
+### Infuse (iOS/tvOS) — Recommended for Apple devices
+1. Add Files → Network Share → Other
+2. Enter your server IP and browse
+
+### IPTV Apps (TiviMate, IPTV Smarters, etc.)
+1. Add Playlist → M3U URL
+2. Enter: `http://YOUR_IP:8080/playlist.m3u`
+
+## 🖼️ Episode Thumbnails (Optional)
+
+Generate thumbnails with ffmpeg:
+```bash
+mkdir -p /path/to/library/thumbs/Anime_Name
+
+for f in /path/to/library/Anime_Name/*.mkv; do
+  ffmpeg -ss 00:05:00 -i "$f" -vframes 1 -q:v 2 \
+    "/path/to/library/thumbs/Anime_Name/$(basename "$f").jpg"
+done
+```
+
+## 📝 License
+
+MIT
