@@ -6,7 +6,7 @@
 
 **Runami** is a lightweight, self-hosted anime streaming server written in Rust. It compiles into a **single binary** held together by duct tape (I'm not kidding) that serves your local video files with a modernish web interface — perfect for streaming to your browser, phone, tablet, or IPTV apps.
 
-## ✨ Features
+## Features
 
 ### Core
 - **Single Binary Deployment** — HTML, CSS, and JS embedded via `rust-embed`
@@ -14,20 +14,19 @@
 - **IPTV/M3U Support** — Stream your library in VLC, MPV, Infuse, or any IPTV app
 - **Format Support** — `.mp4`, `.mkv`, `.webm` files
 - **Async & Fast** — Built on `Tokio` + `Axum`
-- **Graceful Shutdown** — Clean Ctrl+C handling
 
 ### Web Player
-- 👆 Double-tap to seek ±10s
-- 🎯 Hold to 2x speed
-- ⏮⏭ Previous/Next episode buttons
-- 📍 Resume playback (saves progress automatically)
-- 🔍 Search bar to filter anime
-- 🖼️ Episode thumbnails (optional)
+- Double-tap to seek ±10s
+- Hold to 2x speed
+- Previous/Next episode buttons
+- Resume playback (saves progress automatically)
+- Search bar to filter anime
+- Episode thumbnails (optional)
 
 ### Keyboard Shortcuts
 | Key | Action |
 |-----|--------|
-| `Space` / `K` | Play/Pause |
+|   `Space` / `K` | Play/Pause |
 | `F` | Toggle Fullscreen |
 | `←` / `J` | Rewind 10s |
 | `→` / `L` | Forward 10s |
@@ -38,7 +37,7 @@
 | `Escape` | Close player |
 | `0-9` | Jump to 0%-90% |
 
-## 🛠️ Installation
+## Installation
 
 **Requirements:** Rust toolchain
 
@@ -53,7 +52,7 @@ cargo build --release
 # Binary is at ./target/release/runami
 ```
 
-## 🚀 Usage
+## Usage
 
 ```bash
 ./runami /path/to/your/anime/library
@@ -78,12 +77,16 @@ Output:
 ├── Demon_Slayer/
 │   ├── S01E01.mp4
 │   └── ...
+├── Bleach/
+│   ├── S1
+│     ├── Episode-01.webm
+│     └── ...
 └── covers/           # Auto-generated
     ├── Attack_on_Titan.jpg
     └── Demon_Slayer.jpg
 ```
 
-## 📺 IPTV / External Players
+## IPTV / External Players
 
 ### MPV
 ```bash
@@ -115,7 +118,3 @@ for f in /path/to/library/Anime_Name/*.mkv; do
     "/path/to/library/thumbs/Anime_Name/$(basename "$f").jpg"
 done
 ```
-
-## 📝 License
-
-MIT
