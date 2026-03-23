@@ -32,18 +32,24 @@ pub async fn fetch_poster(anime_name: String, save_path: PathBuf) {
     tokio::time::sleep(Duration::from_millis(delay)).await;
 
     let search_query = {
-        let cleaner = anime_name.replace("Movie", "").replace("TV", "");
+        let re_brackets = Regex::new(r"\[.*?\]|\(.*?\)|\[.*?\)").unwrap();
+        let step1 = re_brackets.replace_all(&anime_name, " ");
 
-        let re_separators = Regex::new(r"[_\.\-]").unwrap();
-        let step1 = re_separators.replace_all(&cleaner, " ");
+        let re_separators = Regex::new(r"[_\.\-~]").unwrap();
+        let step2 = re_separators.replace_all(&step1, " ");
 
-        let re_brackets = Regex::new(r"\[.*?\]|\(.*?\)").unwrap();
-        let step2 = re_brackets.replace_all(&step1, "");
+        let re_tags = Regex::new(r"(?i)\b(1080p|720p|480p|2160p|4k|bluray|bdrip|web dl|web-dl|webrip|remux|dual audio|flac[0-9 ]*|aac|avc|hevc|h[ ]?264|h[ ]?265|x264|x265|multisub|lgh|dsnp|s\d{1,2}|e\d{1,3})\b").unwrap();
+        let step3 = re_tags.replace_all(&step2, " ");
 
-        let step3 = step2.replace(" s ", "'s ");
+        let step4 = step3.replace("Movie", "").replace("TV", "");
+
+        let step5 = step4.replace(" s ", "'s ");
+
+        let re_trailing = Regex::new(r"(?:\b\d{1,3}\b\s*)+$").unwrap();
+        let step6 = re_trailing.replace_all(&step5, "");
 
         let re_whitespace = Regex::new(r"\s+").unwrap();
-        re_whitespace.replace_all(&step3, " ").trim().to_string()
+        re_whitespace.replace_all(&step6, " ").trim().to_string()
     };
 
     println!("Fetching: '{}' ...", search_query);
