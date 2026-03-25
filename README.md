@@ -83,7 +83,8 @@ Output:
 │     └── ...
 └── covers/           # Auto-generated
     ├── Attack_on_Titan.jpg
-    └── Demon_Slayer.jpg
+    ├── Demon_Slayer.jpg
+    └── Bleach.jpg
 ```
 
 ## IPTV / External Players
@@ -107,7 +108,7 @@ mpv "http://YOUR_IP:8080/Anime_Name/playlist.m3u"
 1. Add Playlist → M3U URL
 2. Enter: `http://YOUR_IP:8080/playlist.m3u`
 
-## 🖼️ Episode Thumbnails (Optional)
+## Episode Thumbnails (Optional)
 
 Generate thumbnails with ffmpeg:
 ```bash
