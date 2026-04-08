@@ -10,6 +10,10 @@ mod server;
 #[command(version, about = "A mini file server that plays videos in your browser written in Rust, held by ductape.", long_about = None)]
 struct Cli {
     path: PathBuf,
+    #[arg(short, long, default_value_t = 8080)]
+    port: u16,
+    #[arg(long, default_value_t = false)]
+    cors_any: bool,
 }
 
 #[tokio::main]
@@ -17,8 +21,8 @@ async fn main() {
     let args = Cli::parse();
     let ip = network::get_lan_ip();
 
-    let web_url = format!("http://{}:8080", ip);
-    let iptv_url = format!("http://{}:8080/playlist.m3u", ip);
+    let web_url = format!("http://{}:{}", ip, args.port);
+    let iptv_url = format!("http://{}:{}/playlist.m3u", ip, args.port);
     
     println!();
     println!("  🍿 RUNAMI - Local Anime Server");
@@ -27,5 +31,5 @@ async fn main() {
     println!("  IPTV:        {}", iptv_url);
     println!();
 
-    server::start(args.path, ip).await;
+    server::start(args.path, ip, args.port, args.cors_any).await;
 }

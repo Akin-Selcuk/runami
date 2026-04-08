@@ -1,8 +1,25 @@
+use once_cell::sync::Lazy;
 use rand::Rng;
 use regex::Regex;
 use serde::Deserialize;
 use std::path::PathBuf;
 use std::time::Duration;
+
+const MAX_POSTER_BYTES: usize = 10 * 1024 * 1024;
+
+static RE_BRACKETS: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"\[.*?\]|\(.*?\)|\[.*?\)").expect("valid RE_BRACKETS"));
+static RE_SEPARATORS: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"[_\.\-~]").expect("valid RE_SEPARATORS"));
+static RE_TAGS: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)\b(1080p|720p|480p|2160p|4k|bluray|bdrip|web dl|web-dl|webrip|remux|dual audio|flac[0-9 ]*|aac|avc|hevc|h[ ]?264|h[ ]?265|x264|x265|multisub|lgh|dsnp|s\d{1,2}|e\d{1,3})\b")
+        .expect("valid RE_TAGS")
+});
+static RE_TRAILING: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(?:\b\d{1,3}\b\s*)+$").expect("valid RE_TRAILING"));
+static RE_WHITESPACE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"\s+").expect("valid RE_WHITESPACE"));
+static HTTP_CLIENT: Lazy<reqwest::Client> = Lazy::new(reqwest::Client::new);
 
 #[derive(Deserialize)]
 struct AniListResponse {
@@ -31,25 +48,24 @@ pub async fn fetch_poster(anime_name: String, save_path: PathBuf) {
     let delay = rand::thread_rng().gen_range(500..3000);
     tokio::time::sleep(Duration::from_millis(delay)).await;
 
+    if anime_name.len() > 512 {
+        return;
+    }
+
     let search_query = {
-        let re_brackets = Regex::new(r"\[.*?\]|\(.*?\)|\[.*?\)").unwrap();
-        let step1 = re_brackets.replace_all(&anime_name, " ");
+        let step1 = RE_BRACKETS.replace_all(&anime_name, " ");
 
-        let re_separators = Regex::new(r"[_\.\-~]").unwrap();
-        let step2 = re_separators.replace_all(&step1, " ");
+        let step2 = RE_SEPARATORS.replace_all(&step1, " ");
 
-        let re_tags = Regex::new(r"(?i)\b(1080p|720p|480p|2160p|4k|bluray|bdrip|web dl|web-dl|webrip|remux|dual audio|flac[0-9 ]*|aac|avc|hevc|h[ ]?264|h[ ]?265|x264|x265|multisub|lgh|dsnp|s\d{1,2}|e\d{1,3})\b").unwrap();
-        let step3 = re_tags.replace_all(&step2, " ");
+        let step3 = RE_TAGS.replace_all(&step2, " ");
 
         let step4 = step3.replace("Movie", "").replace("TV", "");
 
         let step5 = step4.replace(" s ", "'s ");
 
-        let re_trailing = Regex::new(r"(?:\b\d{1,3}\b\s*)+$").unwrap();
-        let step6 = re_trailing.replace_all(&step5, "");
+        let step6 = RE_TRAILING.replace_all(&step5, "");
 
-        let re_whitespace = Regex::new(r"\s+").unwrap();
-        re_whitespace.replace_all(&step6, " ").trim().to_string()
+        RE_WHITESPACE.replace_all(&step6, " ").trim().to_string()
     };
 
     println!("Fetching: '{}' ...", search_query);
@@ -67,8 +83,7 @@ pub async fn fetch_poster(anime_name: String, save_path: PathBuf) {
         "variables": { "search": search_query }
     });
 
-    let client = reqwest::Client::new();
-    let res = client
+    let res = HTTP_CLIENT
         .post("https://graphql.anilist.co")
         .header("User-Agent", "Runami/1.0")
         .json(&json_body)
@@ -85,8 +100,12 @@ pub async fn fetch_poster(anime_name: String, save_path: PathBuf) {
             if let Ok(data) = response.json::<AniListResponse>().await {
                 if let Some(media) = data.data.media {
                     let img_url = media.cover_image.url;
-                    if let Ok(img_bytes) = reqwest::get(&img_url).await {
+                    if let Ok(img_bytes) = HTTP_CLIENT.get(&img_url).send().await {
                         if let Ok(bytes) = img_bytes.bytes().await {
+                            if bytes.len() > MAX_POSTER_BYTES {
+                                println!("⚠️ Skipped oversized poster ({} bytes): {}", bytes.len(), search_query);
+                                return;
+                            }
                             if let Some(parent) = save_path.parent() {
                                 let _ = tokio::fs::create_dir_all(parent).await;
                             }

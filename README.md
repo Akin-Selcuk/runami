@@ -56,6 +56,12 @@ cargo build --release
 
 ```bash
 ./runami /path/to/your/anime/library
+
+# Custom port
+./runami /path/to/your/anime/library --port 9090
+
+# Allow any browser origin (less secure; default is restricted origins)
+./runami /path/to/your/anime/library --cors-any
 ```
 
 Output:
@@ -65,6 +71,11 @@ Output:
   Web Player:  http://192.168.1.50:8080
   IPTV:        http://192.168.1.50:8080/playlist.m3u
 ```
+
+Notes:
+- Default port is `8080`.
+- CORS defaults to a safer restricted policy (localhost, 127.0.0.1, and detected LAN IP on your configured port).
+- Use `--cors-any` only if you explicitly need cross-origin browser access.
 
 ### Expected Folder Structure
 

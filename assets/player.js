@@ -12,6 +12,22 @@ let lastTap = 0;
 let holdTimer = null;
 let isHolding = false;
 let ignoreClick = false;
+let lastProgressSaveMs = 0;
+
+const normalizeProgressKey =
+    typeof window.normalizeProgressKey === 'function'
+        ? window.normalizeProgressKey
+        : function(url) {
+            try {
+                return new URL(url, window.location.origin).pathname;
+            } catch (e) {
+                return url;
+            }
+        };
+
+if (typeof window.normalizeProgressKey !== 'function') {
+    window.normalizeProgressKey = normalizeProgressKey;
+}
 
 // Episode navigation
 let episodes = [];
@@ -24,6 +40,15 @@ function initEpisodes() {
         url: el.getAttribute('data-url'),
         name: el.querySelector('.file-name').textContent
     }));
+
+    episodeLinks.forEach(el => {
+        el.addEventListener('click', () => {
+            const url = el.getAttribute('data-url');
+            if (url) {
+                playVideo(url);
+            }
+        });
+    });
 }
 
 // Resume playback - get saved position
@@ -32,9 +57,12 @@ function getSavedPosition(url) {
         const saved = localStorage.getItem('runami_progress');
         if (saved) {
             const data = JSON.parse(saved);
-            return data[url] || 0;
+            const key = normalizeProgressKey(url);
+            return data[key] || data[url] || 0;
         }
-    } catch (e) {}
+    } catch (e) {
+        console.warn('Failed to read playback progress:', e);
+    }
     return 0;
 }
 
@@ -43,21 +71,26 @@ function savePosition(url, time, duration) {
     try {
         const saved = localStorage.getItem('runami_progress') || '{}';
         const data = JSON.parse(saved);
+        const key = normalizeProgressKey(url);
         // Only save if more than 10 seconds in and not near the end
         if (time > 10 && time < duration - 30) {
-            data[url] = time;
+            data[key] = time;
         } else if (time >= duration - 30) {
             // Near the end, remove saved position (completed)
+            delete data[key];
             delete data[url];
         }
         localStorage.setItem('runami_progress', JSON.stringify(data));
-    } catch (e) {}
+    } catch (e) {
+        console.warn('Failed to save playback progress:', e);
+    }
 }
 
 function playVideo(url) {
     currentEpisodeIndex = episodes.findIndex(ep => ep.url === url);
     video.src = url;
     overlay.style.display = 'block';
+    lastProgressSaveMs = 0;
     
     // Check for saved position
     const savedTime = getSavedPosition(url);
@@ -123,6 +156,7 @@ function closePlayer() {
     video.src = ""; 
     overlay.style.display = 'none';
     document.getElementById('resume-prompt').style.display = 'none';
+    clearTimeout(inactivityTimer);
 }
 
 function showControls() {
@@ -155,30 +189,36 @@ function formatTime(seconds) {
 }
 
 video.addEventListener('timeupdate', () => {
-    const percent = (video.currentTime / video.duration) * 100;
+    const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+    const percent = duration > 0 ? (video.currentTime / duration) * 100 : 0;
     progressFilled.style.width = `${percent}%`;
 
     const current = formatTime(video.currentTime);
-    const total = formatTime(video.duration || 0);
+    const total = formatTime(duration);
     timeDisplay.innerText = `${current} / ${total}`;
     
-    // Save position every 5 seconds
-    if (video.src && Math.floor(video.currentTime) % 5 === 0) {
+    // Save at most every 5 seconds to avoid high-frequency localStorage writes
+    const now = Date.now();
+    if (video.src && duration > 0 && now - lastProgressSaveMs >= 5000) {
         savePosition(video.src, video.currentTime, video.duration);
+        lastProgressSaveMs = now;
     }
 });
 
 // Auto-play next episode when current one ends
 video.addEventListener('ended', () => {
     if (currentEpisodeIndex < episodes.length - 1) {
+        const endedSrc = video.currentSrc || video.src;
         showToast("⏭ Next episode in 5s...");
         setTimeout(() => {
-            if (video.ended) playNext();
+            const currentSrc = video.currentSrc || video.src;
+            if (video.ended && currentSrc === endedSrc) playNext();
         }, 5000);
     }
 });
 
 progressBar.addEventListener('click', (e) => {
+    if (!Number.isFinite(video.duration) || video.duration <= 0) return;
     const rect = progressBar.getBoundingClientRect();
     const pos = (e.clientX - rect.left) / rect.width;
     video.currentTime = pos * video.duration;
@@ -200,7 +240,9 @@ function togglePlay() {
 }
 
 function setVolume(value) {
-    video.volume = value;
+    const parsed = Number.parseFloat(value);
+    if (!Number.isFinite(parsed)) return;
+    video.volume = Math.max(0, Math.min(1, parsed));
 }
 
 function toggleFullScreen() {
@@ -392,8 +434,9 @@ document.addEventListener('keydown', (e) => {
         case '0': case '1': case '2': case '3': case '4':
         case '5': case '6': case '7': case '8': case '9':
             e.preventDefault();
+            if (!Number.isFinite(video.duration) || video.duration <= 0) break;
             const percent = parseInt(e.key) * 10;
-            video.currentTime = (percent / 100) * video.duration;
+            video.currentTime = Math.min((percent / 100) * video.duration, Math.max(0, video.duration - 0.1));
             showToast(`⏩ ${percent}%`);
             break;
     }

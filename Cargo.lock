@@ -1068,6 +1068,7 @@ dependencies = [
  "clap",
  "local-ip-address",
  "mime_guess",
+ "once_cell",
  "rand 0.8.5",
  "regex",
  "reqwest",

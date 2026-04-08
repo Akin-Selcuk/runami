@@ -155,23 +155,6 @@ h1 {
     margin: 0 auto;
 }
 
-.episode-link {
-    display: flex;
-    align-items: center;
-    gap: 15px;
-    background-color: #222;
-    padding: 20px;
-    border-radius: 8px;
-    text-decoration: none;
-    color: white;
-    transition: background-color 0.2s;
-    cursor: pointer;
-}
-
-.episode-link:hover {
-    background-color: #333;
-}
-
 .play-icon {
     font-size: 1.5rem;
     color: #e50914;

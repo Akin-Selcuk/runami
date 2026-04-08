@@ -6,14 +6,16 @@ use axum::{
 };
 use axum::{routing::get, Router};
 use rust_embed::RustEmbed;
+use std::collections::HashSet;
 use std::fmt::Write;
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Component, Path as StdPath, PathBuf};
 use std::sync::Arc;
 use tokio::fs;
 use tokio::net::TcpListener;
 use tokio::signal;
-use tower_http::cors::{Any, CorsLayer};
+use tokio::sync::Semaphore;
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::services::ServeDir;
 use tracing::{error, info, warn};
 use urlencoding::{decode, encode};
@@ -26,7 +28,10 @@ struct Assets;
 
 struct AppState {
     base_path: PathBuf,
+    canonical_base_path: PathBuf,
     local_ip: IpAddr,
+    port: u16,
+    poster_fetch_semaphore: Arc<Semaphore>,
 }
 
 /// Represents a video file found in an anime directory.
@@ -40,12 +45,125 @@ struct VideoEntry {
     /// Path segments relative to the anime folder (for URL building)
     /// e.g. vec!["Season 01", "episode.mkv"] or vec!["episode.mkv"]
     relative_parts: Vec<String>,
-    /// Full path on disk
-    #[allow(dead_code)]
-    full_path: PathBuf,
 }
 
 const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mkv", "webm"];
+const POSTER_FETCH_CONCURRENCY: usize = 4;
+const POSTER_FETCH_BATCH_LIMIT: usize = 16;
+
+fn escape_html(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn is_safe_anime_name(name: &str) -> bool {
+    if name.is_empty()
+        || name.chars().any(|c| c.is_control())
+        || name.contains('/')
+        || name.contains('\\')
+    {
+        return false;
+    }
+
+    let mut components = StdPath::new(name).components();
+    matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
+}
+
+fn sanitize_download_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+            out.push(c);
+        } else {
+            out.push('_');
+        }
+    }
+
+    if out.is_empty() {
+        "playlist".to_string()
+    } else {
+        out
+    }
+}
+
+fn host_for_origin(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => format!("[{}]", v6),
+    }
+}
+
+fn build_cors_layer(local_ip: IpAddr, port: u16, allow_any_origin: bool) -> CorsLayer {
+    if allow_any_origin {
+        return CorsLayer::new()
+            .allow_origin(Any)
+            .allow_methods(Any)
+            .allow_headers(Any);
+    }
+
+    let ip_host = host_for_origin(local_ip);
+    let candidates = [
+        format!("http://localhost:{}", port),
+        format!("http://127.0.0.1:{}", port),
+        format!("http://{}:{}", ip_host, port),
+        format!("https://localhost:{}", port),
+        format!("https://127.0.0.1:{}", port),
+        format!("https://{}:{}", ip_host, port),
+    ];
+
+    let mut seen = HashSet::new();
+    let mut origins = Vec::new();
+    for origin in candidates {
+        if !seen.insert(origin.clone()) {
+            continue;
+        }
+        if let Ok(value) = http::HeaderValue::from_str(&origin) {
+            origins.push(value);
+        }
+    }
+
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::list(origins))
+        .allow_methods([http::Method::GET, http::Method::HEAD, http::Method::OPTIONS])
+        .allow_headers(Any)
+}
+
+async fn resolve_anime_directory(
+    state: &AppState,
+    anime_name: &str,
+) -> Result<(String, PathBuf), http::StatusCode> {
+    let decoded_name = decode(anime_name)
+        .map(|s| s.into_owned())
+        .map_err(|_| http::StatusCode::BAD_REQUEST)?;
+
+    if !is_safe_anime_name(&decoded_name) {
+        warn!("Rejected unsafe anime name: {}", decoded_name);
+        return Err(http::StatusCode::BAD_REQUEST);
+    }
+
+    let joined = state.base_path.join(&decoded_name);
+    let canonical_anime = fs::canonicalize(&joined)
+        .await
+        .map_err(|_| http::StatusCode::NOT_FOUND)?;
+
+    if !canonical_anime.starts_with(&state.canonical_base_path) {
+        warn!("Rejected out-of-base anime path: {}", canonical_anime.display());
+        return Err(http::StatusCode::NOT_FOUND);
+    }
+
+    let metadata = fs::metadata(&canonical_anime)
+        .await
+        .map_err(|_| http::StatusCode::NOT_FOUND)?;
+    if !metadata.is_dir() {
+        return Err(http::StatusCode::NOT_FOUND);
+    }
+
+    Ok((decoded_name, canonical_anime))
+}
 
 fn is_video_file(path: &std::path::Path) -> bool {
     path.extension()
@@ -104,7 +222,6 @@ async fn collect_videos(anime_path: &std::path::Path) -> Vec<VideoEntry> {
                     season: None,
                     file_name: file_name.clone(),
                     relative_parts: vec![file_name],
-                    full_path: path,
                 });
             }
         }
@@ -125,7 +242,6 @@ async fn collect_videos(anime_path: &std::path::Path) -> Vec<VideoEntry> {
                             season: Some(season_name.clone()),
                             file_name: file_name.clone(),
                             relative_parts: vec![season_name.clone(), file_name],
-                            full_path: path,
                         });
                     }
                 }
@@ -171,7 +287,7 @@ async fn playlist_handler(State(state): State<Arc<AppState>>) -> impl IntoRespon
 
     info!("Generating global playlist for IP: {}", state.local_ip);
 
-    let base_url = format!("http://{}:8080", state.local_ip);
+    let base_url = format!("http://{}:{}", state.local_ip, state.port);
 
     if let Ok(mut entries) = fs::read_dir(&state.base_path).await {
         let mut sorted_entries = Vec::new();
@@ -217,7 +333,7 @@ async fn playlist_handler(State(state): State<Arc<AppState>>) -> impl IntoRespon
         }
     }
 
-    Response::builder()
+    match Response::builder()
         .header("Content-Type", "audio/x-mpegurl; charset=utf-8")
         .header(
             "Content-Disposition",
@@ -226,26 +342,26 @@ async fn playlist_handler(State(state): State<Arc<AppState>>) -> impl IntoRespon
         .header("Cache-Control", "no-cache")
         .header("X-Content-Type-Options", "nosniff")
         .body(Body::from(m3u_content))
-        .unwrap()
+    {
+        Ok(response) => response,
+        Err(e) => {
+            error!("Failed to build playlist response: {}", e);
+            http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
 }
 
 async fn anime_playlist_handler(
     State(state): State<Arc<AppState>>,
     Path(anime_name): Path<String>,
 ) -> impl IntoResponse {
-    let decoded_name = decode(&anime_name)
-        .map(|s| s.into_owned())
-        .unwrap_or_else(|_| anime_name.clone());
-
-    let anime_path = state.base_path.join(&decoded_name);
-
-    if !anime_path.is_dir() {
-        warn!("Anime folder not found: {}", decoded_name);
-        return http::StatusCode::NOT_FOUND.into_response();
-    }
+    let (decoded_name, anime_path) = match resolve_anime_directory(&state, &anime_name).await {
+        Ok(result) => result,
+        Err(code) => return code.into_response(),
+    };
 
     let mut m3u_content = String::from("#EXTM3U\n");
-    let base_url = format!("http://{}:8080", state.local_ip);
+    let base_url = format!("http://{}:{}", state.local_ip, state.port);
     let safe_anime_name = encode(&decoded_name);
     let cover_url = format!("{}/covers/{}.jpg", base_url, safe_anime_name);
     let clean_anime_name = decoded_name.replace("_", " ");
@@ -264,17 +380,22 @@ async fn anime_playlist_handler(
         let _ = writeln!(m3u_content, "{}", video_url);
     }
 
-    let safe_filename = decoded_name.replace(" ", "_");
+    let safe_filename = sanitize_download_name(&decoded_name);
     let filename = format!("attachment; filename=\"{}.m3u\"", safe_filename);
 
-    Response::builder()
+    match Response::builder()
         .header("Content-Type", "audio/x-mpegurl; charset=utf-8")
         .header("Content-Disposition", filename)
         .header("Cache-Control", "no-cache")
         .header("X-Content-Type-Options", "nosniff")
         .body(Body::from(m3u_content))
-        .unwrap()
-        .into_response()
+    {
+        Ok(response) => response.into_response(),
+        Err(e) => {
+            error!("Failed to build anime playlist response: {}", e);
+            http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
 }
 
 async fn index_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
@@ -288,15 +409,24 @@ async fn index_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse 
     let mut entries = match fs::read_dir(&state.base_path).await {
         Ok(entries) => entries,
         Err(e) => {
-            error!("Failed to read base directory: {}", e);
-            return Html(format!(
-                "<html><body><h1>Error</h1><p>Failed to read library: {}</p></body></html>",
+            error!(
+                "Failed to read base directory '{}': {}",
+                state.base_path.display(),
                 e
-            ));
+            );
+            return Html("<html><body><h1>Error</h1><p>Failed to read library.</p></body></html>".to_string());
         }
     };
 
+    let mut sorted_entries = Vec::new();
     while let Ok(Some(entry)) = entries.next_entry().await {
+        sorted_entries.push(entry);
+    }
+    sorted_entries.sort_by_key(|entry| entry.file_name());
+
+    let mut poster_fetch_queued = 0usize;
+
+    for entry in sorted_entries {
         if let Ok(file_type) = entry.file_type().await {
             if file_type.is_dir() {
                 if let Ok(name) = entry.file_name().into_string() {
@@ -307,16 +437,22 @@ async fn index_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse 
                     let image_filename = format!("{}.jpg", name);
                     let local_image_path = covers_dir.join(&image_filename);
 
-                    if !local_image_path.exists() {
+                    if !local_image_path.exists() && poster_fetch_queued < POSTER_FETCH_BATCH_LIMIT {
+                        poster_fetch_queued += 1;
                         let name_clone = name.clone();
                         let path_clone = local_image_path.clone();
+                        let sem = state.poster_fetch_semaphore.clone();
 
                         tokio::spawn(async move {
+                            let _permit = match sem.acquire_owned().await {
+                                Ok(permit) => permit,
+                                Err(_) => return,
+                            };
                             anilist::fetch_poster(name_clone, path_clone).await;
                         });
                     }
 
-                    let display_name = name.replace("_", " ");
+                    let display_name = escape_html(&name.replace("_", " "));
                     let safe_name = encode(&name);
                     let safe_image = encode(&image_filename);
 
@@ -384,11 +520,16 @@ async fn index_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse 
 
 async fn style_handler() -> impl IntoResponse {
     match Assets::get("style.css") {
-        Some(content) => Response::builder()
+        Some(content) => match Response::builder()
             .header("Content-Type", "text/css")
             .body(Body::from(content.data))
-            .unwrap()
-            .into_response(),
+        {
+            Ok(response) => response.into_response(),
+            Err(e) => {
+                error!("Failed to build style.css response: {}", e);
+                http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
+            }
+        },
 
         None => http::StatusCode::NOT_FOUND.into_response(),
     }
@@ -396,11 +537,16 @@ async fn style_handler() -> impl IntoResponse {
 
 async fn favicon_handler() -> impl IntoResponse {
     match Assets::get("favicon.ico") {
-        Some(content) => Response::builder()
+        Some(content) => match Response::builder()
             .header("Content-Type", "image/x-icon")
             .body(Body::from(content.data))
-            .unwrap()
-            .into_response(),
+        {
+            Ok(response) => response.into_response(),
+            Err(e) => {
+                error!("Failed to build favicon response: {}", e);
+                http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
+            }
+        },
 
         None => http::StatusCode::NOT_FOUND.into_response(),
     }
@@ -410,20 +556,15 @@ async fn watch_handler(
     State(state): State<Arc<AppState>>,
     Path(anime_name): Path<String>,
 ) -> impl IntoResponse {
-    let decoded_name = decode(&anime_name)
-        .map(|s| s.into_owned())
-        .unwrap_or_else(|_| anime_name.clone());
+    let (decoded_name, anime_path) = match resolve_anime_directory(&state, &anime_name).await {
+        Ok(result) => result,
+        Err(http::StatusCode::NOT_FOUND) => {
+            return Html("<html><body><h1>Not Found</h1><p>Anime not found</p><a href='/'>Back to Library</a></body></html>".to_string()).into_response();
+        }
+        Err(code) => return code.into_response(),
+    };
 
-    let anime_path = state.base_path.join(&decoded_name);
     let thumbs_dir = state.base_path.join("thumbs").join(&decoded_name);
-
-    if !anime_path.is_dir() {
-        warn!("Anime folder not found for watch: {}", decoded_name);
-        return Html(format!(
-            "<html><body><h1>Not Found</h1><p>Anime '{}' not found</p><a href='/'>Back to Library</a></body></html>",
-            decoded_name
-        ));
-    }
 
     let videos = collect_videos(&anime_path).await;
 
@@ -443,7 +584,7 @@ async fn watch_handler(
                 current_season = Some(video_season.to_string());
                 video_list.push_str(&format!(
                     "<div class='season-header'><h2>{}</h2></div>",
-                    video_season
+                    escape_html(video_season)
                 ));
             }
         }
@@ -463,18 +604,22 @@ async fn watch_handler(
         } else {
             String::new()
         };
+        let escaped_url = escape_html(&url);
+        let escaped_thumb_style = escape_html(&thumb_style);
 
         video_list.push_str(&format!(
-            "<div class='episode-link' data-url='{}' onclick=\"playVideo('{}')\">
+            "<div class='episode-link' data-url='{}'>
                 <div class='episode-thumb' style='{}'></div>
                 <div class='play-icon'>▶</div>
                 <div class='file-name'>{}</div>
             </div>",
-            url, url, thumb_style, video.file_name
+            escaped_url,
+            escaped_thumb_style,
+            escape_html(&video.file_name)
         ));
     }
 
-    let display_name = decoded_name.replace("_", " ");
+    let display_name = escape_html(&decoded_name.replace("_", " "));
 
     let season_header_style = if has_seasons {
         r#"
@@ -562,6 +707,7 @@ async fn watch_handler(
                     </div>
                 </div>
 
+                <script src="/progress_key.js"></script>
                 <script src="/player.js"></script>
                 <script>
                     // Mark episodes with saved progress
@@ -572,7 +718,8 @@ async fn watch_handler(
                                 const data = JSON.parse(saved);
                                 document.querySelectorAll('.episode-link').forEach(el => {{
                                     const url = el.getAttribute('data-url');
-                                    if (data[url]) {{
+                                    const key = window.normalizeProgressKey ? window.normalizeProgressKey(url) : url;
+                                    if (data[key] || data[url]) {{
                                         el.classList.add('has-progress');
                                     }}
                                 }});
@@ -585,32 +732,58 @@ async fn watch_handler(
         display_name, season_header_style, display_name, video_list
     );
 
-    Html(html)
+    Html(html).into_response()
 }
 
 pub async fn script_handler() -> impl IntoResponse {
     match Assets::get("player.js") {
-        Some(content) => Response::builder()
+        Some(content) => match Response::builder()
             .header("Content-Type", "text/javascript")
             .body(Body::from(content.data))
-            .unwrap()
-            .into_response(),
+        {
+            Ok(response) => response.into_response(),
+            Err(e) => {
+                error!("Failed to build player.js response: {}", e);
+                http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
+            }
+        },
+        None => http::StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+pub async fn progress_key_script_handler() -> impl IntoResponse {
+    match Assets::get("progress_key.js") {
+        Some(content) => match Response::builder()
+            .header("Content-Type", "text/javascript")
+            .body(Body::from(content.data))
+        {
+            Ok(response) => response.into_response(),
+            Err(e) => {
+                error!("Failed to build progress_key.js response: {}", e);
+                http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
+            }
+        },
         None => http::StatusCode::NOT_FOUND.into_response(),
     }
 }
 
 pub async fn player_css_handler() -> impl IntoResponse {
     match Assets::get("player.css") {
-        Some(content) => Response::builder()
+        Some(content) => match Response::builder()
             .header("Content-Type", "text/css")
             .body(Body::from(content.data))
-            .unwrap()
-            .into_response(),
+        {
+            Ok(response) => response.into_response(),
+            Err(e) => {
+                error!("Failed to build player.css response: {}", e);
+                http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
+            }
+        },
         None => http::StatusCode::NOT_FOUND.into_response(),
     }
 }
 
-pub async fn start(path: PathBuf, local_ip: IpAddr) {
+pub async fn start(path: PathBuf, local_ip: IpAddr, port: u16, cors_any: bool) {
     // Initialize tracing subscriber
     tracing_subscriber::fmt()
         .with_target(false)
@@ -631,10 +804,26 @@ pub async fn start(path: PathBuf, local_ip: IpAddr) {
         std::process::exit(1);
     }
 
+    let canonical_base_path = match fs::canonicalize(&path).await {
+        Ok(canonical) => canonical,
+        Err(e) => {
+            error!("Failed to canonicalize path {:?}: {}", path, e);
+            std::process::exit(1);
+        }
+    };
+
     let shared_state = Arc::new(AppState {
         base_path: path.clone(),
+        canonical_base_path,
         local_ip,
+        port,
+        poster_fetch_semaphore: Arc::new(Semaphore::new(POSTER_FETCH_CONCURRENCY)),
     });
+
+    let cors_layer = build_cors_layer(local_ip, port, cors_any);
+    if cors_any {
+        warn!("CORS is fully open (--cors-any). Prefer default restricted mode on shared networks.");
+    }
 
     let service = ServeDir::new(&path);
 
@@ -645,6 +834,7 @@ pub async fn start(path: PathBuf, local_ip: IpAddr) {
         // Specific Anime Playlist (Binge Mode)
         .route("/:name/playlist.m3u", get(anime_playlist_handler))
         .route("/style.css", get(style_handler))
+        .route("/progress_key.js", get(progress_key_script_handler))
         .route("/player.js", get(script_handler))
         .route("/player.css", get(player_css_handler))
         .nest_service("/covers", ServeDir::new(path.join("covers")))
@@ -653,24 +843,19 @@ pub async fn start(path: PathBuf, local_ip: IpAddr) {
         .route("/:name/", get(watch_handler))
         .fallback_service(service)
         .with_state(shared_state)
-        .layer(
-            CorsLayer::new()
-                .allow_origin(Any)
-                .allow_methods(Any)
-                .allow_headers(Any),
-        );
+        .layer(cors_layer);
 
-    let addr = SocketAddr::from(([0, 0, 0, 0], 8080));
+    let addr = SocketAddr::from(([0, 0, 0, 0], port));
     let tcp_listener = match TcpListener::bind(addr).await {
         Ok(listener) => listener,
         Err(e) => {
-            error!("Failed to bind to port 8080: {}", e);
+            error!("Failed to bind to port {}: {}", port, e);
             error!("Is another instance already running?");
             std::process::exit(1);
         }
     };
 
-    info!("✅ Server running at http://{}:8080", local_ip);
+    info!("✅ Server running at http://{}:{}", local_ip, port);
     info!("Press Ctrl+C to stop");
 
     // Graceful shutdown handler
@@ -687,4 +872,35 @@ pub async fn start(path: PathBuf, local_ip: IpAddr) {
         .unwrap_or_else(|e| error!("Server error: {}", e));
 
     info!("👋 Server stopped gracefully. Goodbye!");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_safe_anime_name, sanitize_download_name};
+
+    #[test]
+    fn path_validation_accepts_single_component_names() {
+        assert!(is_safe_anime_name("Naruto"));
+        assert!(is_safe_anime_name("Attack_on_Titan"));
+        assert!(is_safe_anime_name("Season 1"));
+        assert!(is_safe_anime_name("86-Eighty-Six"));
+    }
+
+    #[test]
+    fn path_validation_rejects_traversal_or_nested_paths() {
+        assert!(!is_safe_anime_name(""));
+        assert!(!is_safe_anime_name("../etc/passwd"));
+        assert!(!is_safe_anime_name(".."));
+        assert!(!is_safe_anime_name("anime/season1"));
+        assert!(!is_safe_anime_name("anime\\season1"));
+        assert!(!is_safe_anime_name("/absolute/path"));
+        assert!(!is_safe_anime_name("line\nfeed"));
+    }
+
+    #[test]
+    fn download_filename_sanitization_replaces_unsafe_chars() {
+        assert_eq!(sanitize_download_name("Frieren: Beyond Journey's End"), "Frieren__Beyond_Journey_s_End");
+        assert_eq!(sanitize_download_name("../weird/name"), "___weird_name");
+        assert_eq!(sanitize_download_name(""), "playlist");
+    }
 }
