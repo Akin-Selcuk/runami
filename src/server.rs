@@ -5,20 +5,24 @@ use axum::{
     response::{Html, IntoResponse, Response},
 };
 use axum::{routing::get, Router};
+use dashmap::DashMap;
 use rust_embed::RustEmbed;
 use std::collections::HashSet;
 use std::fmt::Write;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Component, Path as StdPath, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::fs;
 use tokio::net::TcpListener;
+use tokio::process::{Child, Command};
 use tokio::signal;
 use tokio::sync::Semaphore;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
-use tower_http::services::ServeDir;
+use tower_http::services::{ServeDir, ServeFile};
 use tracing::{error, info, warn};
 use urlencoding::{decode, encode};
+use uuid::Uuid;
 
 use crate::anilist;
 
@@ -31,7 +35,42 @@ struct AppState {
     canonical_base_path: PathBuf,
     local_ip: IpAddr,
     port: u16,
+    transcode_args: Option<String>,
+    transcode_sessions: DashMap<String, (TranscodeSession, Instant)>,
     poster_fetch_semaphore: Arc<Semaphore>,
+}
+
+struct TranscodeSession {
+    child: Child,
+    output_path: String,
+}
+
+impl Drop for TranscodeSession {
+    fn drop(&mut self) {
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                tokio::task::block_in_place(|| {
+                    if let Err(e) = handle.block_on(self.child.kill()) {
+                        warn!("Failed to kill ffmpeg child during drop: {}", e);
+                    }
+                });
+            }
+            Err(_) => {
+                if let Err(e) = self.child.start_kill() {
+                    warn!("Failed to kill ffmpeg child during drop: {}", e);
+                }
+            }
+        }
+
+        if let Err(e) = std::fs::remove_file(&self.output_path) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                warn!(
+                    "Failed to remove transcode output '{}' during drop: {}",
+                    self.output_path, e
+                );
+            }
+        }
+    }
 }
 
 /// Represents a video file found in an anime directory.
@@ -50,6 +89,11 @@ struct VideoEntry {
 const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mkv", "webm"];
 const POSTER_FETCH_CONCURRENCY: usize = 4;
 const POSTER_FETCH_BATCH_LIMIT: usize = 16;
+const TRANSCODE_WARMUP_DELAY: Duration = Duration::from_secs(3);
+const TRANSCODE_CLEANUP_INTERVAL: Duration = Duration::from_secs(5 * 60);
+const TRANSCODE_SESSION_TTL: Duration = Duration::from_secs(30 * 60);
+const TRANSCODE_VK_ICD_PATH: &str = "/usr/share/vulkan/icd.d/amd_pro_icd64.json";
+const TRANSCODE_SHADER_PATH: &str = "/home/isuckatc/.config/shaders/ravu-lite-ar-r2.hook";
 
 fn escape_html(value: &str) -> String {
     value
@@ -263,12 +307,23 @@ async fn collect_videos(anime_path: &std::path::Path) -> Vec<VideoEntry> {
 }
 
 /// Build a URL-encoded relative path for a video (relative to base_url)
-fn build_video_url(base_url: &str, anime_name: &str, video: &VideoEntry) -> String {
-    let mut url = format!("{}/{}", base_url, encode(anime_name));
+fn build_video_url(
+    base_url: &str,
+    anime_name: &str,
+    video: &VideoEntry,
+    use_stream_route: bool,
+) -> String {
+    let mut url = if use_stream_route {
+        format!("{}/stream/{}", base_url, encode(anime_name))
+    } else {
+        format!("{}/{}", base_url, encode(anime_name))
+    };
+
     for part in &video.relative_parts {
         url.push('/');
         url.push_str(&encode(part));
     }
+
     url
 }
 
@@ -288,6 +343,7 @@ async fn playlist_handler(State(state): State<Arc<AppState>>) -> impl IntoRespon
     info!("Generating global playlist for IP: {}", state.local_ip);
 
     let base_url = format!("http://{}:{}", state.local_ip, state.port);
+    let use_stream_route = state.transcode_args.is_some();
 
     if let Ok(mut entries) = fs::read_dir(&state.base_path).await {
         let mut sorted_entries = Vec::new();
@@ -313,7 +369,7 @@ async fn playlist_handler(State(state): State<Arc<AppState>>) -> impl IntoRespon
 
                     for video in &videos {
                         let title = format!("{} - {}", clean_anime_name, video.file_name);
-                        let video_url = build_video_url(&base_url, &name, video);
+                        let video_url = build_video_url(&base_url, &name, video, use_stream_route);
 
                         let group = if let Some(ref season) = video.season {
                             format!("{} - {}", clean_anime_name, season)
@@ -362,6 +418,7 @@ async fn anime_playlist_handler(
 
     let mut m3u_content = String::from("#EXTM3U\n");
     let base_url = format!("http://{}:{}", state.local_ip, state.port);
+    let use_stream_route = state.transcode_args.is_some();
     let safe_anime_name = encode(&decoded_name);
     let cover_url = format!("{}/covers/{}.jpg", base_url, safe_anime_name);
     let clean_anime_name = decoded_name.replace("_", " ");
@@ -370,7 +427,7 @@ async fn anime_playlist_handler(
 
     for video in &videos {
         let title = format!("{} - {}", clean_anime_name, video.file_name);
-        let video_url = build_video_url(&base_url, &decoded_name, video);
+        let video_url = build_video_url(&base_url, &decoded_name, video, use_stream_route);
 
         let _ = writeln!(
             m3u_content,
@@ -393,6 +450,125 @@ async fn anime_playlist_handler(
         Ok(response) => response.into_response(),
         Err(e) => {
             error!("Failed to build anime playlist response: {}", e);
+            http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+async fn stream_handler(
+    State(state): State<Arc<AppState>>,
+    Path((anime_name, file_path)): Path<(String, String)>,
+    request: axum::extract::Request,
+) -> impl IntoResponse {
+    let (_, canonical_anime_path) = match resolve_anime_directory(&state, &anime_name).await {
+        Ok(result) => result,
+        Err(code) => return code.into_response(),
+    };
+
+    let decoded_file_path = match decode(&file_path) {
+        Ok(value) => value.into_owned(),
+        Err(_) => return http::StatusCode::BAD_REQUEST.into_response(),
+    };
+
+    if decoded_file_path.is_empty() || decoded_file_path.contains("..") {
+        warn!("Rejected unsafe stream path: {}", decoded_file_path);
+        return http::StatusCode::BAD_REQUEST.into_response();
+    }
+
+    let relative_file_path = decoded_file_path.trim_start_matches('/');
+    if relative_file_path.is_empty() {
+        return http::StatusCode::BAD_REQUEST.into_response();
+    }
+
+    let requested_path = canonical_anime_path.join(relative_file_path);
+    let canonical_input_path = match fs::canonicalize(&requested_path).await {
+        Ok(path) => path,
+        Err(_) => return http::StatusCode::NOT_FOUND.into_response(),
+    };
+
+    if !canonical_input_path.starts_with(&canonical_anime_path) {
+        warn!(
+            "Rejected out-of-anime stream path: {}",
+            canonical_input_path.display()
+        );
+        return http::StatusCode::BAD_REQUEST.into_response();
+    }
+
+    let file_metadata = match fs::metadata(&canonical_input_path).await {
+        Ok(metadata) => metadata,
+        Err(_) => return http::StatusCode::NOT_FOUND.into_response(),
+    };
+
+    if !file_metadata.is_file() {
+        return http::StatusCode::NOT_FOUND.into_response();
+    }
+
+    let session_id = Uuid::new_v4().to_string();
+    let output_path = format!("/dev/shm/{}.mp4", session_id);
+
+    let mut vf_value = format!(
+        "libplacebo=custom_shader_path={}:w=1920:h=1080",
+        TRANSCODE_SHADER_PATH
+    );
+    if let Some(extra_args) = state.transcode_args.as_deref() {
+        vf_value.push(':');
+        vf_value.push_str(extra_args);
+    }
+
+    let mut ffmpeg = Command::new("ffmpeg");
+    ffmpeg
+        .env("VK_ICD_FILENAMES", TRANSCODE_VK_ICD_PATH)
+        .arg("-i")
+        .arg(&canonical_input_path)
+        .arg("-vf")
+        .arg(vf_value)
+        .arg("-c:v")
+        .arg("h264_amf")
+        .arg("-quality")
+        .arg("speed")
+        .arg("-b:v")
+        .arg("4000k")
+        .arg("-c:a")
+        .arg("copy")
+        .arg(&output_path)
+        .kill_on_drop(true);
+
+    let child = match ffmpeg.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            error!(
+                "Failed to spawn ffmpeg for '{}': {}",
+                canonical_input_path.display(),
+                e
+            );
+            return http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+
+    state.transcode_sessions.insert(
+        session_id.clone(),
+        (
+            TranscodeSession {
+                child,
+                output_path: output_path.clone(),
+            },
+            Instant::now(),
+        ),
+    );
+
+    info!(
+        "Started transcode session {} for {}",
+        session_id,
+        canonical_input_path.display()
+    );
+
+    tokio::time::sleep(TRANSCODE_WARMUP_DELAY).await;
+
+    let mut file_service = ServeFile::new(output_path);
+    match file_service.try_call(request).await {
+        Ok(response) => response.into_response(),
+        Err(e) => {
+            error!("Failed to serve transcoded output: {}", e);
             http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
@@ -783,7 +959,13 @@ pub async fn player_css_handler() -> impl IntoResponse {
     }
 }
 
-pub async fn start(path: PathBuf, local_ip: IpAddr, port: u16, cors_any: bool) {
+pub async fn start(
+    path: PathBuf,
+    local_ip: IpAddr,
+    port: u16,
+    cors_any: bool,
+    transcode_args: Option<String>,
+) {
     // Initialize tracing subscriber
     tracing_subscriber::fmt()
         .with_target(false)
@@ -817,7 +999,28 @@ pub async fn start(path: PathBuf, local_ip: IpAddr, port: u16, cors_any: bool) {
         canonical_base_path,
         local_ip,
         port,
+        transcode_args,
+        transcode_sessions: DashMap::new(),
         poster_fetch_semaphore: Arc::new(Semaphore::new(POSTER_FETCH_CONCURRENCY)),
+    });
+
+    let transcode_cleanup_state = Arc::clone(&shared_state);
+    tokio::spawn(async move {
+        let mut cleanup_interval = tokio::time::interval(TRANSCODE_CLEANUP_INTERVAL);
+        cleanup_interval.tick().await;
+
+        loop {
+            cleanup_interval.tick().await;
+            transcode_cleanup_state
+                .transcode_sessions
+                .retain(|session_id, (_, started_at)| {
+                    let expired = started_at.elapsed() >= TRANSCODE_SESSION_TTL;
+                    if expired {
+                        info!("Expiring transcode session {}", session_id);
+                    }
+                    !expired
+                });
+        }
     });
 
     let cors_layer = build_cors_layer(local_ip, port, cors_any);
@@ -833,6 +1036,7 @@ pub async fn start(path: PathBuf, local_ip: IpAddr, port: u16, cors_any: bool) {
         .route("/playlist.m3u", get(playlist_handler))
         // Specific Anime Playlist (Binge Mode)
         .route("/:name/playlist.m3u", get(anime_playlist_handler))
+        .route("/stream/:anime/*file", get(stream_handler))
         .route("/style.css", get(style_handler))
         .route("/progress_key.js", get(progress_key_script_handler))
         .route("/player.js", get(script_handler))

@@ -14,6 +14,8 @@ struct Cli {
     port: u16,
     #[arg(long, default_value_t = false)]
     cors_any: bool,
+    #[arg(long)]
+    transcode: Option<String>,
 }
 
 #[tokio::main]
@@ -31,5 +33,5 @@ async fn main() {
     println!("  IPTV:        {}", iptv_url);
     println!();
 
-    server::start(args.path, ip, args.port, args.cors_any).await;
+    server::start(args.path, ip, args.port, args.cors_any, args.transcode).await;
 }
