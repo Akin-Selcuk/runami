@@ -5,26 +5,27 @@ use axum::{
     response::{Html, IntoResponse, Response},
 };
 use axum::{routing::get, Router};
-use dashmap::DashMap;
+use once_cell::sync::Lazy;
+use regex::Regex;
 use rust_embed::RustEmbed;
+use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt::Write;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Component, Path as StdPath, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 use tokio::fs;
 use tokio::net::TcpListener;
-use tokio::process::{Child, Command};
 use tokio::signal;
 use tokio::sync::Semaphore;
+use tokio_util::io::ReaderStream;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
-use tower_http::services::{ServeDir, ServeFile};
+use tower_http::services::ServeDir;
 use tracing::{error, info, warn};
 use urlencoding::{decode, encode};
-use uuid::Uuid;
 
 use crate::anilist;
+use crate::transcode::{TranscodeError, Transcoder};
 
 #[derive(RustEmbed)]
 #[folder = "assets/"]
@@ -35,42 +36,9 @@ struct AppState {
     canonical_base_path: PathBuf,
     local_ip: IpAddr,
     port: u16,
-    transcode_args: Option<String>,
-    transcode_sessions: DashMap<String, (TranscodeSession, Instant)>,
+    /// Present only when started with `--transcode`.
+    transcoder: Option<Transcoder>,
     poster_fetch_semaphore: Arc<Semaphore>,
-}
-
-struct TranscodeSession {
-    child: Child,
-    output_path: String,
-}
-
-impl Drop for TranscodeSession {
-    fn drop(&mut self) {
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => {
-                tokio::task::block_in_place(|| {
-                    if let Err(e) = handle.block_on(self.child.kill()) {
-                        warn!("Failed to kill ffmpeg child during drop: {}", e);
-                    }
-                });
-            }
-            Err(_) => {
-                if let Err(e) = self.child.start_kill() {
-                    warn!("Failed to kill ffmpeg child during drop: {}", e);
-                }
-            }
-        }
-
-        if let Err(e) = std::fs::remove_file(&self.output_path) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                warn!(
-                    "Failed to remove transcode output '{}' during drop: {}",
-                    self.output_path, e
-                );
-            }
-        }
-    }
 }
 
 /// Represents a video file found in an anime directory.
@@ -86,14 +54,27 @@ struct VideoEntry {
     relative_parts: Vec<String>,
 }
 
+struct SeasonDir {
+    name: String,
+    path: PathBuf,
+    index: Option<u32>,
+    label: String,
+}
+
 const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mkv", "webm"];
 const POSTER_FETCH_CONCURRENCY: usize = 4;
 const POSTER_FETCH_BATCH_LIMIT: usize = 16;
-const TRANSCODE_WARMUP_DELAY: Duration = Duration::from_secs(3);
-const TRANSCODE_CLEANUP_INTERVAL: Duration = Duration::from_secs(5 * 60);
-const TRANSCODE_SESSION_TTL: Duration = Duration::from_secs(30 * 60);
-const TRANSCODE_VK_ICD_PATH: &str = "/usr/share/vulkan/icd.d/amd_pro_icd64.json";
-const TRANSCODE_SHADER_PATH: &str = "/home/isuckatc/.config/shaders/ravu-lite-ar-r2.hook";
+
+/// Matches "Season 2", "Season_02", "S2" and "S02E01", but not the 86 in "86 Season 2".
+static RE_SEASON: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)(?:^|[^a-z0-9])(?:season[\s._-]*|s)(\d{1,3})(?:[^0-9]|$)")
+        .expect("valid RE_SEASON")
+});
+/// Matches "2nd Season".
+static RE_ORDINAL_SEASON: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)(?:^|[^0-9])(\d{1,3})(?:st|nd|rd|th)[\s._-]+season")
+        .expect("valid RE_ORDINAL_SEASON")
+});
 
 fn escape_html(value: &str) -> String {
     value
@@ -216,8 +197,18 @@ fn is_video_file(path: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
+fn season_index_for_name(name: &str, anime_name: &str) -> Option<u32> {
+    RE_SEASON
+        .captures(name)
+        .or_else(|| RE_ORDINAL_SEASON.captures(name))
+        .and_then(|captures| captures[1].parse().ok())
+        // A folder named after the anime itself is its first season.
+        .or_else(|| name.eq_ignore_ascii_case(anime_name).then_some(1))
+}
+
 /// Collects all video files from an anime directory, handling both flat and season-based layouts.
-/// Returns videos sorted by season (if any) then by filename.
+/// Returns videos sorted by season (if any) then by filename. Other subfolders, such as
+/// "OVA" or "Specials", follow the numbered seasons under their own name.
 async fn collect_videos(anime_path: &std::path::Path) -> Vec<VideoEntry> {
     let mut videos = Vec::new();
 
@@ -232,10 +223,13 @@ async fn collect_videos(anime_path: &std::path::Path) -> Vec<VideoEntry> {
     }
     dir_entries.sort_by_key(|e| e.file_name());
 
-    let mut has_season_dirs = false;
+    let anime_folder_name = anime_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
 
-    // First pass: check for season subdirectories and collect them
-    let mut season_dirs = Vec::new();
+    // First pass: separate subdirectories from videos at the root
+    let mut season_dirs: Vec<SeasonDir> = Vec::new();
     let mut flat_videos = Vec::new();
 
     for entry in &dir_entries {
@@ -243,22 +237,19 @@ async fn collect_videos(anime_path: &std::path::Path) -> Vec<VideoEntry> {
         if let Ok(ft) = entry.file_type().await {
             if ft.is_dir() {
                 let name = entry.file_name().to_string_lossy().to_string();
-                // Detect season-like directories (e.g. "Season 01", "Season 1", "S01", etc.)
-                let lower = name.to_lowercase();
-                if lower.starts_with("season")
-                    || lower.starts_with("s0")
-                    || lower.starts_with("s1")
-                    || lower.starts_with("s2")
-                    || lower.starts_with("s3")
-                    || lower.starts_with("s4")
-                    || lower.starts_with("s5")
-                    || lower.starts_with("s6")
-                    || lower.starts_with("s7")
-                    || lower.starts_with("s8")
-                    || lower.starts_with("s9")
-                {
-                    has_season_dirs = true;
-                    season_dirs.push((name, path));
+                if !name.starts_with('.') {
+                    let index = season_index_for_name(&name, anime_folder_name);
+                    let label = match index {
+                        Some(i) => format!("Season {}", i),
+                        None => name.clone(),
+                    };
+
+                    season_dirs.push(SeasonDir {
+                        name,
+                        path,
+                        index,
+                        label,
+                    });
                 }
             } else if is_video_file(&path) {
                 let file_name = entry.file_name().to_string_lossy().to_string();
@@ -271,21 +262,30 @@ async fn collect_videos(anime_path: &std::path::Path) -> Vec<VideoEntry> {
         }
     }
 
-    if has_season_dirs {
-        // Sort season directories naturally
-        season_dirs.sort_by(|a, b| a.0.cmp(&b.0));
+    flat_videos.sort_by(|a, b| a.file_name.cmp(&b.file_name));
 
-        for (season_name, season_path) in season_dirs {
-            if let Ok(mut season_entries) = fs::read_dir(&season_path).await {
+    if !season_dirs.is_empty() {
+        let has_numbered_seasons = season_dirs.iter().any(|season| season.index.is_some());
+
+        // Sort season directories naturally
+        season_dirs.sort_by(|a, b| match (a.index, b.index) {
+            (Some(ai), Some(bi)) => ai.cmp(&bi).then_with(|| a.name.cmp(&b.name)),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => a.name.cmp(&b.name),
+        });
+
+        for season in season_dirs {
+            if let Ok(mut season_entries) = fs::read_dir(&season.path).await {
                 let mut season_videos = Vec::new();
                 while let Ok(Some(entry)) = season_entries.next_entry().await {
                     let path = entry.path();
                     if is_video_file(&path) {
                         let file_name = entry.file_name().to_string_lossy().to_string();
                         season_videos.push(VideoEntry {
-                            season: Some(season_name.clone()),
+                            season: Some(season.label.clone()),
                             file_name: file_name.clone(),
-                            relative_parts: vec![season_name.clone(), file_name],
+                            relative_parts: vec![season.name.clone(), file_name],
                         });
                     }
                 }
@@ -294,12 +294,18 @@ async fn collect_videos(anime_path: &std::path::Path) -> Vec<VideoEntry> {
             }
         }
 
-        // Also include any flat videos at the root alongside seasons (extras, specials, etc.)
-        flat_videos.sort_by(|a, b| a.file_name.cmp(&b.file_name));
-        videos.extend(flat_videos);
+        if videos.is_empty() || has_numbered_seasons {
+            // Videos at the root alongside seasons are extras
+            videos.extend(flat_videos);
+        } else {
+            // Only folders like "OVA" exist, so the root holds the main episodes
+            for video in &mut flat_videos {
+                video.season = Some("Episodes".to_string());
+            }
+            flat_videos.extend(videos);
+            videos = flat_videos;
+        }
     } else {
-        // Pure flat layout
-        flat_videos.sort_by(|a, b| a.file_name.cmp(&b.file_name));
         videos = flat_videos;
     }
 
@@ -343,7 +349,7 @@ async fn playlist_handler(State(state): State<Arc<AppState>>) -> impl IntoRespon
     info!("Generating global playlist for IP: {}", state.local_ip);
 
     let base_url = format!("http://{}:{}", state.local_ip, state.port);
-    let use_stream_route = state.transcode_args.is_some();
+    let use_stream_route = state.transcoder.is_some();
 
     if let Ok(mut entries) = fs::read_dir(&state.base_path).await {
         let mut sorted_entries = Vec::new();
@@ -418,7 +424,7 @@ async fn anime_playlist_handler(
 
     let mut m3u_content = String::from("#EXTM3U\n");
     let base_url = format!("http://{}:{}", state.local_ip, state.port);
-    let use_stream_route = state.transcode_args.is_some();
+    let use_stream_route = state.transcoder.is_some();
     let safe_anime_name = encode(&decoded_name);
     let cover_url = format!("{}/covers/{}.jpg", base_url, safe_anime_name);
     let clean_anime_name = decoded_name.replace("_", " ");
@@ -458,8 +464,11 @@ async fn anime_playlist_handler(
 async fn stream_handler(
     State(state): State<Arc<AppState>>,
     Path((anime_name, file_path)): Path<(String, String)>,
-    request: axum::extract::Request,
 ) -> impl IntoResponse {
+    let Some(transcoder) = &state.transcoder else {
+        return http::StatusCode::NOT_FOUND.into_response();
+    };
+
     let (_, canonical_anime_path) = match resolve_anime_directory(&state, &anime_name).await {
         Ok(result) => result,
         Err(code) => return code.into_response(),
@@ -470,16 +479,13 @@ async fn stream_handler(
         Err(_) => return http::StatusCode::BAD_REQUEST.into_response(),
     };
 
-    if decoded_file_path.is_empty() || decoded_file_path.contains("..") {
-        warn!("Rejected unsafe stream path: {}", decoded_file_path);
-        return http::StatusCode::BAD_REQUEST.into_response();
-    }
-
     let relative_file_path = decoded_file_path.trim_start_matches('/');
     if relative_file_path.is_empty() {
         return http::StatusCode::BAD_REQUEST.into_response();
     }
 
+    // Traversal is caught by the canonical path check below. Rejecting ".." here would
+    // also reject titles like "Wait... What.mkv".
     let requested_path = canonical_anime_path.join(relative_file_path);
     let canonical_input_path = match fs::canonicalize(&requested_path).await {
         Ok(path) => path,
@@ -499,76 +505,35 @@ async fn stream_handler(
         Err(_) => return http::StatusCode::NOT_FOUND.into_response(),
     };
 
-    if !file_metadata.is_file() {
+    if !file_metadata.is_file() || !is_video_file(&canonical_input_path) {
         return http::StatusCode::NOT_FOUND.into_response();
     }
 
-    let session_id = Uuid::new_v4().to_string();
-    let output_path = format!("/dev/shm/{}.mp4", session_id);
-
-    let mut vf_value = format!(
-        "libplacebo=custom_shader_path={}:w=1920:h=1080",
-        TRANSCODE_SHADER_PATH
-    );
-    if let Some(extra_args) = state.transcode_args.as_deref() {
-        vf_value.push(':');
-        vf_value.push_str(extra_args);
-    }
-
-    let mut ffmpeg = Command::new("ffmpeg");
-    ffmpeg
-        .env("VK_ICD_FILENAMES", TRANSCODE_VK_ICD_PATH)
-        .arg("-i")
-        .arg(&canonical_input_path)
-        .arg("-vf")
-        .arg(vf_value)
-        .arg("-c:v")
-        .arg("h264_amf")
-        .arg("-quality")
-        .arg("speed")
-        .arg("-b:v")
-        .arg("4000k")
-        .arg("-c:a")
-        .arg("copy")
-        .arg(&output_path)
-        .kill_on_drop(true);
-
-    let child = match ffmpeg.spawn() {
-        Ok(child) => child,
-        Err(e) => {
-            error!(
-                "Failed to spawn ffmpeg for '{}': {}",
-                canonical_input_path.display(),
-                e
-            );
+    let output = match transcoder.start(&canonical_input_path).await {
+        Ok(output) => output,
+        Err(TranscodeError::Busy) => {
+            warn!("Rejected stream: all transcode slots are in use");
+            return (
+                http::StatusCode::SERVICE_UNAVAILABLE,
+                [("Retry-After", "10")],
+                "Too many active transcodes",
+            )
+                .into_response();
+        }
+        Err(TranscodeError::Failed) => {
             return http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
+    let body = Body::from_stream(ReaderStream::new(output));
 
-    state.transcode_sessions.insert(
-        session_id.clone(),
-        (
-            TranscodeSession {
-                child,
-                output_path: output_path.clone(),
-            },
-            Instant::now(),
-        ),
-    );
-
-    info!(
-        "Started transcode session {} for {}",
-        session_id,
-        canonical_input_path.display()
-    );
-
-    tokio::time::sleep(TRANSCODE_WARMUP_DELAY).await;
-
-    let mut file_service = ServeFile::new(output_path);
-    match file_service.try_call(request).await {
-        Ok(response) => response.into_response(),
+    match Response::builder()
+        .header("Content-Type", "video/mp2t")
+        .header("Cache-Control", "no-cache")
+        .body(body)
+    {
+        Ok(response) => response,
         Err(e) => {
-            error!("Failed to serve transcoded output: {}", e);
+            error!("Failed to build stream response: {}", e);
             http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
@@ -964,7 +929,7 @@ pub async fn start(
     local_ip: IpAddr,
     port: u16,
     cors_any: bool,
-    transcode_args: Option<String>,
+    transcode: bool,
 ) {
     // Initialize tracing subscriber
     tracing_subscriber::fmt()
@@ -994,33 +959,24 @@ pub async fn start(
         }
     };
 
+    let transcoder = if transcode {
+        let detected = Transcoder::detect().await;
+        if detected.is_none() {
+            error!("--transcode needs ffmpeg with a working h264_vaapi or libx264 encoder");
+            std::process::exit(1);
+        }
+        detected
+    } else {
+        None
+    };
+
     let shared_state = Arc::new(AppState {
         base_path: path.clone(),
         canonical_base_path,
         local_ip,
         port,
-        transcode_args,
-        transcode_sessions: DashMap::new(),
+        transcoder,
         poster_fetch_semaphore: Arc::new(Semaphore::new(POSTER_FETCH_CONCURRENCY)),
-    });
-
-    let transcode_cleanup_state = Arc::clone(&shared_state);
-    tokio::spawn(async move {
-        let mut cleanup_interval = tokio::time::interval(TRANSCODE_CLEANUP_INTERVAL);
-        cleanup_interval.tick().await;
-
-        loop {
-            cleanup_interval.tick().await;
-            transcode_cleanup_state
-                .transcode_sessions
-                .retain(|session_id, (_, started_at)| {
-                    let expired = started_at.elapsed() >= TRANSCODE_SESSION_TTL;
-                    if expired {
-                        info!("Expiring transcode session {}", session_id);
-                    }
-                    !expired
-                });
-        }
     });
 
     let cors_layer = build_cors_layer(local_ip, port, cors_any);
@@ -1080,7 +1036,69 @@ pub async fn start(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_safe_anime_name, sanitize_download_name};
+    use super::{
+        collect_videos, is_safe_anime_name, sanitize_download_name, season_index_for_name,
+    };
+
+    /// Creates empty files in a fresh library folder and lists what the server finds.
+    async fn collect(test_name: &str, files: &[&str]) -> Vec<(Option<String>, String)> {
+        let root = std::env::temp_dir().join(format!("runami-{}-{}", test_name, std::process::id()));
+        for file in files {
+            let path = root.join("Show").join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"").unwrap();
+        }
+        let videos = collect_videos(&root.join("Show")).await;
+        std::fs::remove_dir_all(&root).unwrap();
+        videos.into_iter().map(|v| (v.season, v.file_name)).collect()
+    }
+
+    fn entry(season: Option<&str>, file: &str) -> (Option<String>, String) {
+        (season.map(String::from), file.to_string())
+    }
+
+    #[test]
+    fn season_numbers_ignore_other_numbers() {
+        for (name, expected) in [
+            ("Season 01", Some(1)),
+            ("S2", Some(2)),
+            ("86 Season 2", Some(2)),
+            ("Show_Season_3", Some(3)),
+            ("Show S04 1080p", Some(4)),
+            ("Mob Psycho 100 2nd Season", Some(2)),
+            ("86", Some(1)),
+            ("OVA", None),
+            ("Specials 2", None),
+        ] {
+            assert_eq!(season_index_for_name(name, "86"), expected, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn seasons_sort_numerically_with_other_folders_last() {
+        let found = collect(
+            "seasons",
+            &["S10/a.mkv", "S2/b.mkv", "OVA/c.mkv", "Fonts/x.ttf", "d.mkv"],
+        )
+        .await;
+        assert_eq!(
+            found,
+            [
+                entry(Some("Season 2"), "b.mkv"),
+                entry(Some("Season 10"), "a.mkv"),
+                entry(Some("OVA"), "c.mkv"),
+                entry(None, "d.mkv"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn root_episodes_come_before_unnumbered_folders() {
+        let found = collect("root", &["OVA/c.mkv", "d.mkv"]).await;
+        assert_eq!(found, [entry(Some("Episodes"), "d.mkv"), entry(Some("OVA"), "c.mkv")]);
+        let flat = collect("flat", &["Fonts/x.ttf", "d.mkv"]).await;
+        assert_eq!(flat, [entry(None, "d.mkv")]);
+    }
 
     #[test]
     fn path_validation_accepts_single_component_names() {

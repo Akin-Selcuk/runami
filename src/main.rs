@@ -5,6 +5,7 @@ use clap::Parser;
 mod anilist;
 mod network;
 mod server;
+mod transcode;
 
 #[derive(Parser)]
 #[command(version, about = "A mini file server that plays videos in your browser written in Rust, held by ductape.", long_about = None)]
@@ -14,8 +15,9 @@ struct Cli {
     port: u16,
     #[arg(long, default_value_t = false)]
     cors_any: bool,
-    #[arg(long)]
-    transcode: Option<String>,
+    /// Transcode playlist streams to H.264 with burned-in subtitles (needs ffmpeg)
+    #[arg(long, default_value_t = false)]
+    transcode: bool,
 }
 
 #[tokio::main]

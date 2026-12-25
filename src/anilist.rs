@@ -100,7 +100,12 @@ pub async fn fetch_poster(anime_name: String, save_path: PathBuf) {
             if let Ok(data) = response.json::<AniListResponse>().await {
                 if let Some(media) = data.data.media {
                     let img_url = media.cover_image.url;
-                    if let Ok(img_bytes) = HTTP_CLIENT.get(&img_url).send().await {
+                    let img_response = HTTP_CLIENT
+                        .get(&img_url)
+                        .send()
+                        .await
+                        .and_then(|response| response.error_for_status());
+                    if let Ok(img_bytes) = img_response {
                         if let Ok(bytes) = img_bytes.bytes().await {
                             if bytes.len() > MAX_POSTER_BYTES {
                                 println!("⚠️ Skipped oversized poster ({} bytes): {}", bytes.len(), search_query);

@@ -62,6 +62,9 @@ cargo build --release
 
 # Allow any browser origin (less secure; default is restricted origins)
 ./runami /path/to/your/anime/library --cors-any
+
+# Transcode playlist streams with ffmpeg
+./runami /path/to/your/anime/library --transcode
 ```
 
 Output:
@@ -118,6 +121,15 @@ mpv "http://YOUR_IP:8080/Anime_Name/playlist.m3u"
 ### IPTV Apps (TiviMate, IPTV Smarters, etc.)
 1. Add Playlist → M3U URL
 2. Enter: `http://YOUR_IP:8080/playlist.m3u`
+
+## Transcoding (Optional)
+
+Start with `--transcode` to convert playlist streams to H.264 with subtitles burned in, for devices that can't play the original files. It needs `ffmpeg` and `ffprobe`.
+
+- At startup it tries each GPU through **VAAPI** (the open source Mesa driver on AMD) and falls back to software `libx264`.
+- At most 2 streams are transcoded at once; further requests get a `503`.
+- Transcoded streams can't be seeked, and image-based subtitles (PGS/VobSub) are not burned in.
+- Only the M3U playlists use it. The web player still plays the original files.
 
 ## Episode Thumbnails (Optional)
 
