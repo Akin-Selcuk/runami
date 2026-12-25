@@ -109,16 +109,6 @@ Anime/
 
 Runami shows the numbered seasons first. Other folders, for example `OVA`, come after the seasons.
 
-### Titles
-
-The title comes from the folder name. Runami removes the text after the first release tag.
-
-| Folder name | Title |
-|-------------|-------|
-| `Attack_on_Titan` | Attack on Titan |
-| `Gurren.Lagann.S01.1080p.BluRay-Group` | Gurren Lagann |
-| `Gurren.Lagann.S02.1080p.BluRay-Group` | Gurren Lagann Season 2 |
-
 ### Covers
 
 Runami looks for a cover on AniList and saves it in the `covers` folder. If Runami cannot find the correct cover, add your own image. Give the image the same name as the anime folder, and add `.jpg`.
