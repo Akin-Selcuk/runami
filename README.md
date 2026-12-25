@@ -156,6 +156,7 @@ Start with `--transcode` to convert playlist streams to H.264 with subtitles bur
 
 - At startup it tries each GPU through **VAAPI** (the open source Mesa driver on AMD) and falls back to software `libx264`.
 - At most 2 streams are transcoded at once; further requests get a `503`.
+- It picks Japanese audio and full English subtitles when the file has them.
 - Transcoded streams can't be seeked, and image-based subtitles (PGS/VobSub) are not burned in.
 - Only the M3U playlists use it. The web player still plays the original files.
 

@@ -1,5 +1,6 @@
 //! Live transcoding: H.264 in MPEG-TS, with subtitles burned in, piped from ffmpeg.
 
+use std::cmp::Reverse;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -7,6 +8,8 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
+use once_cell::sync::Lazy;
+use regex::Regex;
 use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
 use tokio::process::Command;
@@ -18,6 +21,13 @@ const VIDEO_BITRATE: &str = "4000k";
 const TEXT_SUBTITLE_CODECS: &[&str] = &["ass", "ssa", "subrip", "webvtt", "mov_text", "text"];
 /// Audio codecs that MPEG-TS players handle well; anything else (FLAC, Opus...) becomes AAC.
 const COPYABLE_AUDIO_CODECS: &[&str] = &["aac", "ac3", "eac3", "mp3"];
+
+/// Titles of subtitles that leave out the dialogue.
+static RE_PARTIAL_SUBTITLES: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)\b(signs?|songs?|forced|karaoke)\b").expect("valid RE_PARTIAL_SUBTITLES")
+});
+static RE_COMMENTARY: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(?i)\bcommentary\b").expect("valid RE_COMMENTARY"));
 
 #[derive(Debug, Clone, PartialEq)]
 enum Encoder {
@@ -117,6 +127,12 @@ impl Track {
         TEXT_SUBTITLE_CODECS.contains(&self.codec.as_str())
     }
 
+    /// Matches regional variants too, such as "en-US" for "en".
+    fn is_language(&self, codes: &[&str]) -> bool {
+        let language = self.language.split('-').next().unwrap_or_default();
+        codes.contains(&language)
+    }
+
     fn describe(&self) -> String {
         format!(
             "{} lang='{}' title='{}' default={} forced={}",
@@ -132,12 +148,32 @@ struct TrackChoice {
     subtitle: Option<usize>,
 }
 
+/// Picks Japanese audio and full English subtitles where the file has them.
 fn choose_tracks(audio: &[Track], subtitles: &[Track]) -> TrackChoice {
-    // TODO(human): prefer the tracks an anime viewer wants (e.g. Japanese audio).
     TrackChoice {
-        audio: (!audio.is_empty()).then_some(0),
-        subtitle: subtitles.iter().position(Track::is_text_subtitle),
+        audio: best_track(audio, |t| {
+            Some([!RE_COMMENTARY.is_match(&t.title), t.is_language(&["jpn", "ja"]), t.default])
+        }),
+        subtitle: best_track(subtitles, |t| {
+            // Dialogue in another language is more useful than only the signs in English.
+            let full = !t.forced && !RE_PARTIAL_SUBTITLES.is_match(&t.title);
+            t.is_text_subtitle().then(|| {
+                let dialogue = full && !RE_COMMENTARY.is_match(&t.title);
+                [dialogue, t.is_language(&["eng", "en"]), t.default]
+            })
+        }),
     }
+}
+
+/// The track that meets the earliest criteria; on a tie, the one that comes first in the
+/// file. Tracks scored `None` can't be used.
+fn best_track(tracks: &[Track], score: impl Fn(&Track) -> Option<[bool; 3]>) -> Option<usize> {
+    tracks
+        .iter()
+        .enumerate()
+        .filter_map(|(index, track)| Some((score(track)?, Reverse(index))))
+        .max()
+        .map(|(_, Reverse(index))| index)
 }
 
 fn parse_tracks(json: &[u8]) -> serde_json::Result<(Vec<Track>, Vec<Track>)> {
@@ -399,6 +435,36 @@ mod tests {
         let subs = [track("hdmv_pgs_subtitle"), track("ass")];
         assert_eq!(choose_tracks(&[], &subs).subtitle, Some(1));
         assert_eq!(choose_tracks(&[], &subs[..1]).subtitle, None);
+    }
+
+    #[test]
+    fn japanese_audio_and_full_english_subtitles_win() {
+        let tagged = |language: &str, title: &str, default| Track {
+            language: language.into(),
+            title: title.into(),
+            default,
+            ..track("ass")
+        };
+        let audio = [
+            tagged("eng", "", true),
+            tagged("jpn", "Commentary", false),
+            tagged("jpn", "", false),
+        ];
+        let forced = Track { forced: true, ..tagged("eng", "", false) };
+        let subs = [
+            tagged("eng", "Signs & Songs", true),
+            forced,
+            tagged("ger", "", true),
+            tagged("en-us", "Full", false),
+        ];
+        let choice = choose_tracks(&audio, &subs);
+        assert_eq!((choice.audio, choice.subtitle), (Some(2), Some(3)));
+        // Full subtitles in any language beat signs, and signs beat nothing.
+        assert_eq!(choose_tracks(&[], &subs[..3]).subtitle, Some(2));
+        assert_eq!(choose_tracks(&[], &subs[..1]).subtitle, Some(0));
+        // Untagged tracks keep the file's order.
+        let untagged = [track("aac"), track("aac")];
+        assert_eq!(choose_tracks(&untagged, &[]).audio, Some(0));
     }
 
     #[test]
