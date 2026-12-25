@@ -1,168 +1,132 @@
-# Runami 🍿
+# Runami
 
 ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
 ![Rust](https://img.shields.io/badge/Built_with-Rust-orange?logo=rust)
 ![Axum](https://img.shields.io/badge/Web_Framework-Axum-red)
 
-**Runami** is a lightweight, self-hosted anime streaming server written in Rust. It compiles into a **single binary** held together by duct tape (I'm not kidding) that serves your local video files with a modernish web interface — perfect for streaming to your browser, phone, tablet, or IPTV apps.
+Runami is an anime server for your local network. It is one binary file, written in Rust. Runami reads a folder of video files and shows them on a web page. You can play the videos in mpv, in a browser, or in an IPTV app.
+
+An Android app, RunamiDroid, uses the same API. The app and the PC can play videos from each other.
 
 ## Features
 
-### Core
-- **Single Binary Deployment** — HTML, CSS, and JS embedded via `rust-embed`
-- **Auto Cover Art** — Fetches anime posters from **AniList** based on folder names
-- **IPTV/M3U Support** — Stream your library in VLC, MPV, Infuse, or any IPTV app
-- **Format Support** — `.mp4`, `.mkv`, `.webm` files
-- **Async & Fast** — Built on `Tokio` + `Axum`
-- **Devices** — Finds other Runami servers on your network (PC or Android) and lets you browse them
-- **mpv Playback** — Episodes open in mpv when you use the web UI on the PC itself
+- Runami supports `.mp4`, `.mkv`, and `.webm` files.
+- Runami downloads cover images from AniList.
+- Runami removes release tags from the titles that it shows. It does not change the names of your folders.
+- Runami finds other Runami servers on the network.
+- Runami starts mpv when you select an episode on the PC.
+- Runami makes M3U playlists for IPTV apps.
+- Runami can transcode the playlist streams with ffmpeg.
 
-### Web Player
-- Double-tap to seek ±10s
-- Hold to 2x speed
-- Previous/Next episode buttons
-- Resume playback (saves progress automatically)
-- Search bar to filter anime
-- Episode thumbnails (optional)
+## Requirements
 
-### Keyboard Shortcuts
-| Key | Action |
-|-----|--------|
-|   `Space` / `K` | Play/Pause |
-| `F` | Toggle Fullscreen |
-| `←` / `J` | Rewind 10s |
-| `→` / `L` | Forward 10s |
-| `↑` / `↓` | Volume up/down |
-| `M` | Mute/Unmute |
-| `N` | Next episode |
-| `P` | Previous episode |
-| `Escape` | Close player |
-| `0-9` | Jump to 0%-90% |
+- To build Runami, you must have the Rust toolchain.
+- To play videos in mpv, you must have `mpv`.
+- To transcode videos, you must have `ffmpeg` and `ffprobe`.
 
 ## Installation
 
-**Requirements:** Rust toolchain
+1. Get the source code:
+
+   ```bash
+   git clone https://codeberg.org/Akin-Selcuk/runami.git
+   cd runami
+   ```
+
+2. Build and install the program:
+
+   ```bash
+   cargo install --path .
+   ```
+
+To build the program but not install it, use `cargo build --release`. The binary file is then `target/release/runami`.
+
+## Operation
+
+1. Start the server:
+
+   ```bash
+   runami
+   ```
+
+2. Open `http://localhost:8080` in a browser on the same PC.
+3. Select an anime.
+4. Select an episode. The episode starts in mpv.
+
+To stop the server, push Ctrl+C.
+
+The default library is the `~/Anime` folder. To use a different folder, give its path:
 
 ```bash
-# Clone
-git clone https://codeberg.org/Akin-Selcuk/runami.git
-cd runami
-
-# Build
-cargo build --release
-
-# Binary is at ./target/release/runami
+runami /path/to/library
 ```
 
-## Usage
-
-```bash
-# Serves ~/Anime
-./runami
-
-./runami /path/to/your/anime/library
-
-# Custom port
-./runami /path/to/your/anime/library --port 9090
-
-# Allow any browser origin (less secure; default is restricted origins)
-./runami /path/to/your/anime/library --cors-any
-
-# Transcode playlist streams with ffmpeg
-./runami /path/to/your/anime/library --transcode
-
-# Don't announce this server or look for others
-./runami /path/to/your/anime/library --no-discovery
-```
-
-Output:
-```
-  🍿 RUNAMI - Local Anime Server
-  ─────────────────────────────────────────
-  On this PC:  http://localhost:8080
-  Web Player:  http://192.168.1.50:8080
-  IPTV:        http://192.168.1.50:8080/playlist.m3u
-```
-
-Notes:
-- Default port is `8080`.
-- CORS defaults to a safer restricted policy (localhost, 127.0.0.1, and detected LAN IP on your configured port).
-- Use `--cors-any` only if you explicitly need cross-origin browser access.
-
-### Devices and mpv
-
-Open `http://localhost:8080` on the PC that runs Runami:
-
-- Clicking an episode starts it in **mpv**, with the rest of the anime as a playlist. mpv continues where you quit. The `Browser` button uses the web player instead.
-- **Devices** lists the Runami servers on your network (found with mDNS). Add one by address if it doesn't show up. Their episodes play in mpv too.
-
-These only work through `localhost`. Other devices on the network get the normal web player and can't start mpv or change your devices.
-
-The server id and saved devices are stored in `~/.config/runami`.
-
-### Expected Folder Structure
+When it starts, Runami shows three addresses:
 
 ```
-/your/library/
+On this PC:  http://localhost:8080
+Web Player:  http://192.168.1.50:8080
+IPTV:        http://192.168.1.50:8080/playlist.m3u
+```
+
+- Use the first address on the PC that runs Runami.
+- Use the second address on other devices.
+- Use the third address in IPTV apps.
+
+### Options
+
+| Option | Function |
+|--------|----------|
+| `-p`, `--port <PORT>` | Sets the port. The default port is `8080`. |
+| `--transcode` | Transcodes the playlist streams. Refer to [Transcoding](#transcoding). |
+| `--no-discovery` | Stops the search for other servers. Other servers also cannot find this server. |
+| `--cors-any` | Lets web pages from all origins read data from the server. |
+
+CAUTION: Do not use `--cors-any` if it is not necessary. This option lets other websites read your library.
+
+CAUTION: Runami has no password. All devices on your network can see and play your videos. Use Runami only on a network that you trust.
+
+## Library folder
+
+Make one folder for each anime. You can put season folders in an anime folder.
+
+```
+Anime/
 ├── Attack_on_Titan/
 │   ├── Episode_01.mkv
-│   ├── Episode_02.mkv
-│   └── ...
-├── Demon_Slayer/
-│   ├── S01E01.mp4
-│   └── ...
+│   └── Episode_02.mkv
 ├── Bleach/
-│   ├── S1
-│     ├── Episode-01.webm
-│     └── ...
-└── covers/           # Auto-generated
-    ├── Attack_on_Titan.jpg
-    ├── Demon_Slayer.jpg
-    └── Bleach.jpg
+│   ├── S1/
+│   │   └── Episode_01.webm
+│   ├── S2/
+│   └── OVA/
+├── covers/
+│   └── Bleach.jpg
+└── thumbs/
+    └── Attack_on_Titan/
+        └── Episode_01.mkv.jpg
 ```
 
-## IPTV / External Players
+Runami shows the numbered seasons first. Other folders, for example `OVA`, come after the seasons.
 
-### MPV
-```bash
-mpv "http://YOUR_IP:8080/playlist.m3u"
-# Or single anime
-mpv "http://YOUR_IP:8080/Anime_Name/playlist.m3u"
-```
+### Titles
 
-### VLC (Desktop/iOS/Android)
-1. Media → Open Network Stream
-2. Enter: `http://YOUR_IP:8080/playlist.m3u`
+The title comes from the folder name. Runami removes the text after the first release tag.
 
-### Infuse (iOS/tvOS) — Recommended for Apple devices
-1. Add Files → Network Share → Other
-2. Enter your server IP and browse
+| Folder name | Title |
+|-------------|-------|
+| `Attack_on_Titan` | Attack on Titan |
+| `Gurren.Lagann.S01.1080p.BluRay-Group` | Gurren Lagann |
+| `Gurren.Lagann.S02.1080p.BluRay-Group` | Gurren Lagann Season 2 |
 
-### IPTV Apps (TiviMate, IPTV Smarters, etc.)
-1. Add Playlist → M3U URL
-2. Enter: `http://YOUR_IP:8080/playlist.m3u`
+### Covers
 
-## JSON API
+Runami looks for a cover on AniList and saves it in the `covers` folder. If Runami cannot find the correct cover, add your own image. Give the image the same name as the anime folder, and add `.jpg`.
 
-Used by the Android app and by Runami itself to browse other servers:
+### Thumbnails
 
-- `GET /api/v1/info`
-- `GET /api/v1/library`
-- `GET /api/v1/anime/{folder name}`
+Thumbnails are optional. To make them with ffmpeg, use these commands:
 
-## Transcoding (Optional)
-
-Start with `--transcode` to convert playlist streams to H.264 with subtitles burned in, for devices that can't play the original files. It needs `ffmpeg` and `ffprobe`.
-
-- At startup it tries each GPU through **VAAPI** (the open source Mesa driver on AMD) and falls back to software `libx264`.
-- At most 2 streams are transcoded at once; further requests get a `503`.
-- It picks Japanese audio and full English subtitles when the file has them.
-- Transcoded streams can't be seeked, and image-based subtitles (PGS/VobSub) are not burned in.
-- Only the M3U playlists use it. The web player still plays the original files.
-
-## Episode Thumbnails (Optional)
-
-Generate thumbnails with ffmpeg:
 ```bash
 mkdir -p /path/to/library/thumbs/Anime_Name
 
@@ -171,3 +135,96 @@ for f in /path/to/library/Anime_Name/*.mkv; do
     "/path/to/library/thumbs/Anime_Name/$(basename "$f").jpg"
 done
 ```
+
+## mpv
+
+When you select an episode, mpv opens the full anime as a playlist. Thus, you can go to the next or the previous episode in mpv. If you close mpv before the end of an episode, mpv saves the position. It continues from that position the next time.
+
+To play an episode in the browser, click `Browser` adjacent to the episode.
+
+## Devices
+
+The Devices page shows the other Runami servers on your network. Runami uses mDNS to find them.
+
+1. Open `http://localhost:8080` on the PC that runs Runami.
+2. Click `Devices`.
+3. Select a device.
+4. Select an anime, and then select an episode.
+
+If Runami does not find a device, enter its address on the Devices page.
+
+The Devices page and mpv operate only through `localhost`. Other devices on the network cannot start mpv or change your list of devices.
+
+Runami saves the server ID and the list of devices in `~/.config/runami`.
+
+## Web player
+
+The web player saves your position in each episode. When an episode ends, the next episode starts after 5 seconds.
+
+| Touch or mouse | Function |
+|----------------|----------|
+| Double-tap the left side | Go back 10 seconds |
+| Double-tap the right side | Go forward 10 seconds |
+| Double-tap the center | Full screen on or off |
+| Hold | Play at 2x speed |
+
+| Key | Function |
+|-----|----------|
+| `Space` or `K` | Play or pause |
+| `F` | Full screen on or off |
+| `Left` or `J` | Go back 10 seconds |
+| `Right` or `L` | Go forward 10 seconds |
+| `Up` | Increase the volume |
+| `Down` | Decrease the volume |
+| `M` | Sound on or off |
+| `N` | Next episode |
+| `P` | Previous episode |
+| `Escape` | Close the player |
+| `0` to `9` | Go to 0% to 90% of the video |
+
+Some browsers cannot play all video formats. If a video does not play, use mpv.
+
+## IPTV apps and other players
+
+Use one of these addresses. Replace `YOUR_IP` with the address of the PC.
+
+| Content | Address |
+|---------|---------|
+| All anime | `http://YOUR_IP:8080/playlist.m3u` |
+| One anime | `http://YOUR_IP:8080/Folder_Name/playlist.m3u` |
+
+- In mpv, use the command `mpv "http://YOUR_IP:8080/playlist.m3u"`.
+- In VLC, select `Media`, and then select `Open Network Stream`. Enter the address.
+- In an IPTV app, add an M3U playlist. Enter the address.
+
+## Transcoding
+
+Some devices cannot play the original files. For these devices, start Runami with `--transcode`. Runami then changes the playlist streams to H.264 video and puts the subtitles into the picture.
+
+- Runami uses the GPU through VAAPI. If VAAPI is not available, Runami uses `libx264` on the CPU.
+- Runami uses the Japanese audio and the full English subtitles, if the file has them.
+- Runami transcodes a maximum of two streams at the same time. It rejects more streams with the status `503`.
+- You cannot seek in a transcoded stream.
+- Runami cannot use image subtitles, for example PGS and VobSub.
+- Only the M3U playlists use transcoding. mpv, the web player, and the Android app use the original files.
+
+## JSON API
+
+| Request | Result |
+|---------|--------|
+| `GET /api/v1/info` | The name, ID, and version of the server |
+| `GET /api/v1/library` | The list of anime |
+| `GET /api/v1/anime/{folder name}` | The episodes of one anime |
+
+The file `docs/API.md` in the RunamiDroid project gives the full specification.
+
+## Tests
+
+```bash
+cargo test
+node tests/progress_key.test.js
+```
+
+## License
+
+Runami has the MIT license. Refer to [LICENSE](LICENSE).
