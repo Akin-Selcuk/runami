@@ -213,3 +213,137 @@ h1 {
     color: #e50914;
     font-weight: bold;
 }
+
+/* Header with a link on the right */
+.page-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px;
+}
+
+/* Messages such as an empty library */
+.notice {
+    max-width: 600px;
+    margin: 20px 0;
+    padding: 5px 20px;
+    background-color: #222;
+    border-radius: 8px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.notice a,
+.device a {
+    color: #ff4b55;
+}
+
+/* Secondary button on an episode or device */
+.browser-btn {
+    padding: 6px 12px;
+    font-size: 0.8rem;
+    color: #aaa;
+    background: none;
+    border: 1px solid #555;
+    border-radius: 4px;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: all 0.2s;
+}
+
+.browser-btn:hover,
+.browser-btn:focus-visible {
+    color: white;
+    border-color: white;
+}
+
+.episode-link > .file-name,
+.device-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+/* The saved position belongs to the browser player, so show it next to its button */
+.plays-in-mpv .episode-link.has-progress::after {
+    position: static;
+    order: 1;
+}
+
+.plays-in-mpv .browser-btn {
+    order: 2;
+}
+
+.mpv-status {
+    position: fixed;
+    left: 50%;
+    bottom: 30px;
+    transform: translateX(-50%);
+    display: none;
+    align-items: center;
+    gap: 15px;
+    max-width: 90%;
+    padding: 12px 20px;
+    background-color: #333;
+    border-radius: 8px;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.6);
+}
+
+.mpv-status.visible {
+    display: flex;
+}
+
+/* Devices page */
+.device-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.device {
+    display: flex;
+    align-items: center;
+    gap: 15px;
+    padding: 15px 20px;
+    background-color: #222;
+    border-radius: 8px;
+}
+
+.device-text {
+    flex: 1;
+}
+
+.device-hint {
+    margin: 4px 0;
+    font-size: 0.9rem;
+    color: #aaa;
+}
+
+.device-error {
+    color: #ff7b82;
+}
+
+.add-device {
+    margin-top: 30px;
+}
+
+.add-device-fields {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 15px;
+}
+
+.add-device-fields .search-input {
+    box-sizing: border-box;
+}
+
+.add-device-fields .port-input {
+    width: 120px;
+}
+
+.device-btn {
+    padding: 13px 22px;
+    font-size: 1rem;
+    border: none;
+    cursor: pointer;
+}

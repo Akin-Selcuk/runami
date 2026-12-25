@@ -14,6 +14,8 @@
 - **IPTV/M3U Support** — Stream your library in VLC, MPV, Infuse, or any IPTV app
 - **Format Support** — `.mp4`, `.mkv`, `.webm` files
 - **Async & Fast** — Built on `Tokio` + `Axum`
+- **Devices** — Finds other Runami servers on your network (PC or Android) and lets you browse them
+- **mpv Playback** — Episodes open in mpv when you use the web UI on the PC itself
 
 ### Web Player
 - Double-tap to seek ±10s
@@ -55,6 +57,9 @@ cargo build --release
 ## Usage
 
 ```bash
+# Serves ~/Anime
+./runami
+
 ./runami /path/to/your/anime/library
 
 # Custom port
@@ -65,12 +70,16 @@ cargo build --release
 
 # Transcode playlist streams with ffmpeg
 ./runami /path/to/your/anime/library --transcode
+
+# Don't announce this server or look for others
+./runami /path/to/your/anime/library --no-discovery
 ```
 
 Output:
 ```
   🍿 RUNAMI - Local Anime Server
   ─────────────────────────────────────────
+  On this PC:  http://localhost:8080
   Web Player:  http://192.168.1.50:8080
   IPTV:        http://192.168.1.50:8080/playlist.m3u
 ```
@@ -79,6 +88,17 @@ Notes:
 - Default port is `8080`.
 - CORS defaults to a safer restricted policy (localhost, 127.0.0.1, and detected LAN IP on your configured port).
 - Use `--cors-any` only if you explicitly need cross-origin browser access.
+
+### Devices and mpv
+
+Open `http://localhost:8080` on the PC that runs Runami:
+
+- Clicking an episode starts it in **mpv**, with the rest of the anime as a playlist. mpv continues where you quit. The `Browser` button uses the web player instead.
+- **Devices** lists the Runami servers on your network (found with mDNS). Add one by address if it doesn't show up. Their episodes play in mpv too.
+
+These only work through `localhost`. Other devices on the network get the normal web player and can't start mpv or change your devices.
+
+The server id and saved devices are stored in `~/.config/runami`.
 
 ### Expected Folder Structure
 
@@ -121,6 +141,14 @@ mpv "http://YOUR_IP:8080/Anime_Name/playlist.m3u"
 ### IPTV Apps (TiviMate, IPTV Smarters, etc.)
 1. Add Playlist → M3U URL
 2. Enter: `http://YOUR_IP:8080/playlist.m3u`
+
+## JSON API
+
+Used by the Android app and by Runami itself to browse other servers:
+
+- `GET /api/v1/info`
+- `GET /api/v1/library`
+- `GET /api/v1/anime/{folder name}`
 
 ## Transcoding (Optional)
 
