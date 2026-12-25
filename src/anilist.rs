@@ -1,24 +1,13 @@
 use once_cell::sync::Lazy;
 use rand::Rng;
-use regex::Regex;
 use serde::Deserialize;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::titles;
+
 const MAX_POSTER_BYTES: usize = 10 * 1024 * 1024;
 
-static RE_BRACKETS: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"\[.*?\]|\(.*?\)|\[.*?\)").expect("valid RE_BRACKETS"));
-static RE_SEPARATORS: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"[_\.\-~]").expect("valid RE_SEPARATORS"));
-static RE_TAGS: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)\b(1080p|720p|480p|2160p|4k|bluray|bdrip|web dl|web-dl|webrip|remux|dual audio|flac[0-9 ]*|aac|avc|hevc|h[ ]?264|h[ ]?265|x264|x265|multisub|lgh|dsnp|s\d{1,2}|e\d{1,3})\b")
-        .expect("valid RE_TAGS")
-});
-static RE_TRAILING: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?:\b\d{1,3}\b\s*)+$").expect("valid RE_TRAILING"));
-static RE_WHITESPACE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"\s+").expect("valid RE_WHITESPACE"));
 static HTTP_CLIENT: Lazy<reqwest::Client> = Lazy::new(reqwest::Client::new);
 
 #[derive(Deserialize)]
@@ -52,21 +41,7 @@ pub async fn fetch_poster(anime_name: String, save_path: PathBuf) {
         return;
     }
 
-    let search_query = {
-        let step1 = RE_BRACKETS.replace_all(&anime_name, " ");
-
-        let step2 = RE_SEPARATORS.replace_all(&step1, " ");
-
-        let step3 = RE_TAGS.replace_all(&step2, " ");
-
-        let step4 = step3.replace("Movie", "").replace("TV", "");
-
-        let step5 = step4.replace(" s ", "'s ");
-
-        let step6 = RE_TRAILING.replace_all(&step5, "");
-
-        RE_WHITESPACE.replace_all(&step6, " ").trim().to_string()
-    };
+    let search_query = titles::search_query(&anime_name);
 
     println!("Fetching: '{}' ...", search_query);
 

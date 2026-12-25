@@ -13,6 +13,7 @@ mod network;
 mod pages;
 mod peers;
 mod server;
+mod titles;
 mod transcode;
 
 #[derive(Parser)]

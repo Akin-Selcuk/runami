@@ -87,7 +87,7 @@ pub fn routes() -> Router<Arc<AppState>> {
 }
 
 fn display_title(name: &str) -> String {
-    name.replace('_', " ")
+    crate::titles::display_title(name)
 }
 
 async fn cover_url(state: &AppState, name: &str) -> Option<String> {

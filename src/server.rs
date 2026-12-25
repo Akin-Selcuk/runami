@@ -26,6 +26,7 @@ use urlencoding::encode;
 
 use crate::discovery::Discovery;
 use crate::peers::Peers;
+use crate::titles::display_title;
 use crate::transcode::{TranscodeError, Transcoder};
 use crate::{anilist, api, client, config, guard, pages, Cli};
 
@@ -402,7 +403,7 @@ async fn playlist_handler(State(state): State<Arc<AppState>>) -> impl IntoRespon
         let anime_path = state.base_path.join(&name);
         let videos = collect_videos(&anime_path).await;
 
-        let clean_anime_name = name.replace("_", " ");
+        let clean_anime_name = display_title(&name);
         let safe_anime_name = encode(&name);
         let cover_url = format!("{}/covers/{}.jpg", base_url, safe_anime_name);
 
@@ -457,7 +458,7 @@ async fn anime_playlist_handler(
     let use_stream_route = state.transcoder.is_some();
     let safe_anime_name = encode(&anime_name);
     let cover_url = format!("{}/covers/{}.jpg", base_url, safe_anime_name);
-    let clean_anime_name = anime_name.replace("_", " ");
+    let clean_anime_name = display_title(&anime_name);
 
     let videos = collect_videos(&anime_path).await;
 
